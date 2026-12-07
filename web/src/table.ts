@@ -81,6 +81,7 @@ export class Table {
   private rel(seat: number) { return (seat - this.me + 4) % 4; }
   private seatAt(rel: number) { return (this.me + rel) % 4; }
   private name(seat: number) { return this.st!.room.seats[seat]?.name ?? '—'; }
+  private short(seat: number) { return this.name(seat).replace(/^Bot /, ''); }
   private myTurn() { return this.h.phase !== 'finished' && this.h.turnSeat === this.me; }
   private iAmOpened() { return this.h.players[this.me].opened; }
   private fmt(n: number) { return this.v.settings.rules.k7 ? mod3(n) : String(n); }
@@ -258,48 +259,52 @@ export class Table {
     const left = this.opponent(this.seatAt(3), 'left');
     const right = this.opponent(this.seatAt(1), 'right');
 
-    const center = el('div', { class: 'center' },
-      this.meldsEl(),
-      el('div', { class: 'deckbox' },
-        el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true }), el('span', { class: 'lbl' }, 'gösterge')),
-        el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck() },
-          tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount))),
-      ),
-    );
-
+    // Discard piles sit in the corners, between the discarder and the next player (who may take it).
+    const corner = (seat: number, cls: string, extra: Record<string, unknown>, label: string | null): HTMLElement => {
+      const pile = h.discards[seat];
+      const top = pile[pile.length - 1];
+      const box = el('button', { class: `pile ${cls}${top?.penalized ? ' penal' : ''}`, ...extra },
+        top ? tileEl(top.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
+        el('span', { class: 'lbl' }, label ?? (pile.length ? `${seat === this.me ? 'Sen' : this.short(seat)} · ${pile.length}` : '')));
+      return box;
+    };
     const leftSeat = this.seatAt(3);
     const leftPile = h.discards[leftSeat];
     const leftTop = leftPile[leftPile.length - 1];
-    const canSide = this.myTurn() && h.phase === 'draw' && leftTop && leftTop.turnIndex === h.turnIndex - 1 && !leftTop.penalized;
-    const sidePile = el('button', { class: `pile side${canSide ? ' can' : ''}`, onclick: () => (canSide ? this.act({ type: 'takeSide' }) : this.openPiles()), title: canSide ? 'Yandan al' : 'Atılan taşlar' },
-      leftTop ? tileEl(leftTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
-      el('span', { class: 'lbl' }, canSide ? 'yandan al' : ''));
-    if (leftTop?.penalized) sidePile.classList.add('penal');
-
-    const myPile = h.discards[this.me];
-    const myTop = myPile[myPile.length - 1];
-    const discardZone = el('div', { id: 'mydiscard', onclick: () => { if (!(this.myTurn() && this.h.phase === 'act')) this.openPiles(); }, class: `pile mine${this.myTurn() && h.phase === 'act' ? ' can' : ''}` },
-      myTop ? tileEl(myTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
-      el('span', { class: 'lbl' }, this.myTurn() && h.phase === 'act' ? 'buraya at' : ''));
+    const canSide = this.myTurn() && h.phase === 'draw' && !!leftTop && leftTop.turnIndex === h.turnIndex - 1 && !leftTop.penalized;
+    const canDrop = this.myTurn() && h.phase === 'act';
+    const tl = corner(this.seatAt(2), 'tl', { onclick: () => this.openPiles(), title: 'Atılan taşlar' }, null);
+    const tr = corner(this.seatAt(1), 'tr', { onclick: () => this.openPiles(), title: 'Atılan taşlar' }, null);
+    const bl = corner(leftSeat, `bl side${canSide ? ' can' : ''}`, { onclick: () => (canSide ? this.act({ type: 'takeSide' }) : this.openPiles()), title: canSide ? 'Yandan al' : 'Atılan taşlar' }, canSide ? 'yandan al' : null);
+    const br = corner(this.me, `br mine${canDrop ? ' can' : ''}`, { id: 'mydiscard', onclick: () => { if (!canDrop) this.openPiles(); }, title: 'Taş atma yeri' }, canDrop ? 'buraya at' : null);
 
     const bar = el('div', { class: 'actionbar' });
     this.actionsInto(bar);
-
-    const meInfo = this.myInfo();
+    const ctx = this.ctx();
+    const round = (label: string, fn: () => void, title: string) => el('button', { class: 'rbtn', onclick: fn, title }, ...label.split(' ').map((w) => el('span', {}, w)));
 
     const layout = el('div', { class: `layout${this.myTurn() ? ' myturn' : ''}` },
-      el('div', { class: 'row-top' }, el('div', { class: 'topbtns' },
-        el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, '☰'),
-        this.chatButton(),
-        el('button', { class: 'icon', title: 'Atılan taşlar', onclick: () => this.openPiles() }, '🗂'),
-      ), top, el('div', { class: 'handinfo' }, `El ${h.handNumber}/${this.v.settings.hands}`, el('br'), this.okeyText())),
-      el('div', { class: 'row-mid' }, left, center, right),
-      el('div', { class: 'row-bar' }, sidePile, meInfo, bar, discardZone),
-      this.rack.root,
+      el('div', { class: 'g-top' },
+        el('div', { class: 'topl' },
+          el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, '☰'),
+          this.chatButton(),
+          el('button', { class: 'icon', title: 'Atılan taşlar', onclick: () => this.openPiles() }, '🗂')),
+        top,
+        el('div', { class: 'handinfo' }, `El ${h.handNumber}/${this.v.settings.hands}`, el('br'), this.okeyText())),
+      left, right, tl, tr, bl, br,
+      this.meldsEl(),
+      el('div', { class: 'g-bar' },
+        this.myInfo(),
+        this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, '🤖 Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
+        el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true })),
+        el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
+          tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount)))),
+      el('div', { class: 'g-sl' }, round('Seri diz', () => this.rack.arrangeSeries(ctx), 'Serilere göre diz'), round('Renk', () => this.rack.sortColor(), 'Renge göre diz')),
+      el('div', { class: 'g-rack' }, this.rack.root),
+      el('div', { class: 'g-sr' }, round('Çift diz', () => this.rack.arrangePairs(ctx), 'Çiftlere göre diz')),
     );
     const kids: Node[] = [layout];
     if (!this.portraitOk) kids.push(el('div', { class: 'rotate' }, el('div', { class: 'phone' }), el('b', {}, 'Telefonu yan çevir'), el('span', { class: 'dim' }, 'Istaka yan ekranda rahat sığıyor.'), el('button', { class: 'btn ghost', onclick: () => { this.portraitOk = true; this.render(); } }, 'Böyle devam et')));
-    if (this.mySeatView()?.auto) kids.push(el('div', { class: 'autobar' }, el('span', {}, '🤖 Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')));
     if (this.chatOpen) kids.push(this.chatPanel());
     if (this.pilesOpen) kids.push(this.pilesOverlay());
     if (h.phase === 'finished' && h.result) kids.push(this.resultOverlay());
@@ -337,18 +342,13 @@ export class Table {
     const sv = this.st!.room.seats[seat];
     const p = this.h.players[seat];
     const turn = this.h.turnSeat === seat && this.h.phase !== 'finished';
-    const pile = this.h.discards[seat];
-    const topTile = pile[pile.length - 1];
     const avatar = el('div', { class: `avatar${turn ? ' turn' : ''}` }, el('span', {}, (sv?.name ?? '?').replace(/^Bot /, '').slice(0, 1).toUpperCase()));
     if (turn) { const ring = el('div', { class: 'ring' }); avatar.append(ring); this.timerEls.push({ el: ring, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: false }); }
     const info = el('div', { class: 'oinfo' },
-      el('div', { class: 'oname' }, sv?.name ?? '—', sv?.bot ? el('span', { class: 'tag' }, 'bot') : null, sv?.away ? el('span', { class: 'tag warn' }, 'bot oynuyor') : null),
-      el('div', { class: 'ometa' }, el('span', { class: 'tc' }, `${p.tileCount} taş`), el('span', { class: 'pts' }, `${this.fmt(this.v.totals[seat])} puan`), this.penaltyEl(seat), this.seatBadge(seat)),
+      el('div', { class: 'oname', title: sv?.name ?? '' }, sv?.bot ? '🤖 ' : '', this.short(seat), sv?.away || sv?.auto ? el('span', { class: 'tag warn' }, 'bot') : null),
+      el('div', { class: 'ometa' }, el('span', { class: 'tc' }, `${p.tileCount} taş · ${this.fmt(this.v.totals[seat])}`), this.penaltyEl(seat), this.seatBadge(seat)),
     );
-    // each player's discard pile lies to their right (next player's left)
-    const pileEl = el('div', { class: `opile${topTile?.penalized ? ' penal' : ''}`, onclick: () => this.openPiles(), title: 'Atılan taşlar' }, topTile ? tileEl(topTile.tile, { okey: this.h.okey, small: true }) : el('div', { class: 'tile sm empty' }));
-    const box = el('div', { class: `opp ${pos}`, 'data-seat': String(seat) }, avatar, info, pos === 'left' ? null : pileEl);
-    return box;
+    return el('div', { class: `opp ${pos}`, 'data-seat': String(seat) }, avatar, info);
   }
 
   private myInfo(): HTMLElement {
@@ -402,19 +402,12 @@ export class Table {
 
   private actionsInto(bar: HTMLElement) {
     const h = this.h;
-    const ctx = this.ctx();
     const btn = (label: string, fn: () => void, cls = '', disabled = false) =>
       el('button', { class: `btn ${cls}`, onclick: fn, disabled }, label);
     const mine = this.myTurn();
     const opened = this.iAmOpened();
     const sel = this.rack.selectedTiles();
 
-    const tools = el('div', { class: 'tools' },
-      btn('Seri diz', () => this.rack.arrangeSeries(ctx), 'ghost'),
-      btn('Çift diz', () => this.rack.arrangePairs(ctx), 'ghost'),
-      btn('Renk', () => this.rack.sortColor(), 'ghost'),
-    );
-    bar.append(tools);
 
     const main = el('div', { class: 'main' });
     let status = '';
