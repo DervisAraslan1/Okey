@@ -265,7 +265,8 @@ export class Table {
       const top = pile[pile.length - 1];
       const box = el('button', { class: `pile ${cls}${top?.penalized ? ' penal' : ''}`, ...extra },
         top ? tileEl(top.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
-        el('span', { class: 'lbl' }, label ?? (pile.length ? `${seat === this.me ? 'Sen' : this.short(seat)} · ${pile.length}` : '')));
+        label ? el('span', { class: 'cue' }, label) : null,
+        pile.length > 1 ? el('span', { class: 'pcount' }, String(pile.length)) : null);
       return box;
     };
     const leftSeat = this.seatAt(3);
@@ -281,9 +282,11 @@ export class Table {
     const bar = el('div', { class: 'actionbar' });
     this.actionsInto(bar);
     const ctx = this.ctx();
-    const round = (label: string, fn: () => void, title: string) => el('button', { class: 'rbtn', onclick: fn, title }, ...label.split(' ').map((w) => el('span', {}, w)));
 
-    const layout = el('div', { class: `layout${this.myTurn() ? ' myturn' : ''}` },
+    const mine = this.myTurn();
+    const sortBtn = (label: string, fn: () => void) => el('button', { onclick: fn }, label);
+    const layout = el('div', { class: `layout${mine ? ' myturn' : ''}` },
+      mine ? el('div', { class: 'turnline' }, el('i')) : null,
       el('div', { class: 'g-top' },
         el('div', { class: 'topl' },
           el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, el('span', { class: 'ic-menu' })),
@@ -294,19 +297,22 @@ export class Table {
           el('span', { class: 'chip' }, `El ${h.handNumber}/${this.v.settings.hands}`),
           el('span', { class: 'chip okeychip' }, 'Okey', tileEl(this.okeyTile(), { small: true })))),
       left, right,
-      el('div', { class: 'board' }, this.meldsEl()),
+      this.meldsEl(),
+      el('div', { class: 'stk' },
+        el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge)),
+        el('button', { class: `deck${mine && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
+          tileEl(null, { back: true }), el('span', { class: 'cnt' }, String(h.deckCount)))),
       tl, tr, bl, br,
       el('div', { class: 'g-bar' },
         this.myInfo(),
-        this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, 'Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
-        el('div', { class: 'stock' },
-          el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true }), el('span', { class: 'lbl' }, 'gösterge')),
-          el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
-            tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount)), el('span', { class: 'lbl' }, 'deste')))),
-      el('div', { class: 'g-sl' }, round('Seri diz', () => this.rack.arrangeSeries(ctx), 'Serilere göre diz'), round('Renk', () => this.rack.sortColor(), 'Renge göre sırala')),
-      el('div', { class: 'g-rack' }, this.rack.root),
-      el('div', { class: 'g-sr' }, round('Çift diz', () => this.rack.arrangePairs(ctx), 'Çiftlere göre diz'), round('Sayı', () => this.rack.sortNumber(), 'Sayıya göre sırala')),
+        this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, 'Bot senin yerine oynuyor'), el('button', { class: 'btn primary', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
+),
+      el('div', { class: 'g-rack' },
+        el('div', { class: 'sorts' }, sortBtn('Seri diz', () => this.rack.arrangeSeries(ctx)), sortBtn('Renk', () => this.rack.sortColor())),
+        this.rack.root,
+        el('div', { class: 'sorts' }, sortBtn('Çift diz', () => this.rack.arrangePairs(ctx)), sortBtn('Sayı', () => this.rack.sortNumber()))),
     );
+    if (mine) this.timerEls.push({ el: layout.querySelector('.turnline') as HTMLElement, deadline: h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: true });
     const kids: Node[] = [layout];
     if (!this.portraitOk) kids.push(el('div', { class: 'rotate' }, el('div', { class: 'phone' }), el('b', {}, 'Telefonu yan çevir'), el('span', { class: 'dim' }, 'Istaka yan ekranda rahat sığıyor.'), el('button', { class: 'btn ghost', onclick: () => { this.portraitOk = true; this.render(); } }, 'Böyle devam et')));
     if (this.chatOpen) kids.push(this.chatPanel());
@@ -347,7 +353,6 @@ export class Table {
   private avatarEl(seat: number, turn: boolean): HTMLElement {
     const sv = this.st!.room.seats[seat];
     const av = el('div', { class: `avatar${turn ? ' turn' : ''}` }, el('span', {}, seat === this.me ? 'S' : this.short(seat).slice(0, 1).toUpperCase()));
-    if (sv?.bot || sv?.away || sv?.auto) av.append(el('i', { class: 'botmark', title: sv.bot ? 'Bot' : 'Bot oynuyor' }, 'BOT'));
     if (turn) {
       const ring = el('div', { class: 'ring' });
       av.append(ring);
@@ -356,55 +361,57 @@ export class Table {
     return av;
   }
 
-  /** One player card, same design for every seat. */
+  /** Side players: a vertical name bar on the screen edge; top player: a plate. Whole bar lights up on their turn. */
   private opponent(seat: number, pos: 'top' | 'left' | 'right'): HTMLElement {
     const p = this.h.players[seat];
+    const sv = this.st!.room.seats[seat];
     const turn = this.h.turnSeat === seat && this.h.phase !== 'finished';
-    return el('div', { class: `plate ${pos}${turn ? ' turn' : ''}`, 'data-seat': String(seat) },
+    const botTag = sv?.bot || sv?.away || sv?.auto ? el('span', { class: 'bt' }, 'BOT') : null;
+    return el('div', { class: `pbar ${pos}${turn ? ' turn' : ''}`, 'data-seat': String(seat), title: this.name(seat) },
       this.avatarEl(seat, turn),
-      el('div', { class: 'pinfo' },
-        el('div', { class: 'pname', title: this.name(seat) }, this.short(seat)),
-        el('div', { class: 'pmeta' }, el('span', {}, `${p.tileCount} taş`), el('b', {}, this.fmt(this.v.totals[seat]))),
-        el('div', { class: 'pbadges' }, this.seatBadge(seat), this.penaltyEl(seat))));
+      el('div', { class: 'pname' }, this.short(seat), botTag),
+      el('div', { class: 'pscore' }, this.fmt(this.v.totals[seat])),
+      el('div', { class: 'pcnt' }, `${p.tileCount} taş`),
+      this.seatBadge(seat), this.penaltyEl(seat));
   }
 
   private myInfo(): HTMLElement {
     const turn = this.myTurn();
-    const box = el('div', { class: `plate me${turn ? ' turn' : ''}`, 'data-seat': String(this.me) },
-      el('div', { class: 'pinfo' },
-        el('div', { class: 'pname' }, 'Sen', el('b', { class: 'pts' }, this.fmt(this.v.totals[this.me]))),
-        el('div', { class: 'pbadges' }, this.seatBadge(this.me), this.penaltyEl(this.me)),
-        turn ? el('div', { class: 'tbar' }, el('i')) : null));
-    const bar = box.querySelector('.tbar') as HTMLElement | null;
-    if (bar) this.timerEls.push({ el: bar, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: true });
+    return el('div', { class: `pbar me${turn ? ' turn' : ''}`, 'data-seat': String(this.me) },
+      el('div', { class: 'pname' }, turn ? 'SIRA SENDE' : 'Sen'),
+      el('div', { class: 'pscore' }, this.fmt(this.v.totals[this.me])),
+      this.seatBadge(this.me), this.penaltyEl(this.me));
+  }
+
+  private meldEl(m: Meld): HTMLElement {
+    const box = el('div', { class: `meld k-${m.kind}`, 'data-meld': m.id, onclick: (ev: MouseEvent) => this.tapMeld(m, null, ev) });
+    m.tiles.forEach((mt, i) => {
+      const t = tileEl(mt.tile, { okey: this.h.okey, joker: mt.joker, small: true });
+      if (mt.joker) {
+        t.dataset.mi = String(i);
+        t.addEventListener('click', (ev) => { ev.stopPropagation(); this.tapMeld(m, i, ev as MouseEvent); });
+      }
+      box.append(t);
+    });
     return box;
   }
 
+  /** The board: runs and sets on the left, pairs in their own column on the right (like a real 101 cloth). */
   private meldsEl(): HTMLElement {
-    const box = el('div', { class: 'melds' });
     const h = this.h;
-    if (!h.melds.length) box.append(el('div', { class: 'empty-melds' }, 'Henüz açan yok'));
-    // group by area seat, my area first
     const order = [0, 1, 2, 3].map((r) => this.seatAt(r));
+    const series = el('div', { class: 'series' });
+    const pairs = el('div', { class: 'pairs' });
     for (const seat of order) {
       const ms = h.melds.filter((m) => m.areaSeat === seat);
-      if (!ms.length) continue;
-      const area = el('div', { class: 'area' }, el('span', { class: 'aname' }, seat === this.me ? 'Sen' : this.name(seat)));
-      for (const m of ms) {
-        const me = el('div', { class: `meld k-${m.kind}`, 'data-meld': m.id, onclick: (ev: MouseEvent) => this.tapMeld(m, null, ev) });
-        m.tiles.forEach((mt, i) => {
-          const t = tileEl(mt.tile, { okey: h.okey, joker: mt.joker, small: true });
-          if (mt.joker) {
-            t.dataset.mi = String(i);
-            t.addEventListener('click', (ev) => { ev.stopPropagation(); this.tapMeld(m, i, ev as MouseEvent); });
-          }
-          me.append(t);
-        });
-        area.append(me);
-      }
-      box.append(area);
+      const sm = ms.filter((m) => m.kind !== 'pair');
+      const pm = ms.filter((m) => m.kind === 'pair');
+      const tag = () => el('span', { class: 'aname' }, seat === this.me ? 'Sen' : this.short(seat));
+      if (sm.length) series.append(el('div', { class: 'area' }, tag(), ...sm.map((m) => this.meldEl(m))));
+      if (pm.length) pairs.append(el('div', { class: 'area' }, tag(), ...pm.map((m) => this.meldEl(m))));
     }
-    return box;
+    if (!h.melds.length) series.append(el('div', { class: 'empty-melds' }, '101'));
+    return el('div', { class: `board${pairs.childElementCount ? ' haspairs' : ''}` }, series, pairs);
   }
 
   // ---------- action bar ----------
@@ -433,11 +440,16 @@ export class Table {
       const c = this.rackCount();
       const thr = this.threshold();
       const sOk = c.total >= thr.series, pOk = c.pairs.length >= thr.pairs;
-      const sub = (main: string, n: string, ok: boolean) => [el('span', {}, main), el('small', { class: ok ? 'ok' : '' }, n)];
-      const canOpen = mine && h.phase === 'act';
-      if (!h.players[this.me].declaredPairs) main.append(el('button', { class: `btn act${sOk ? ' primary' : ''}`, disabled: !canOpen, onclick: () => this.openSeries(), title: `Seri açmak için ${thr.series}` }, ...sub('Seri aç', `${this.fmt(c.total)}/${thr.series}`, sOk)));
-      main.append(el('button', { class: `btn act${pOk ? ' primary' : ''}`, disabled: !canOpen, onclick: () => this.openPairs(), title: `Çift açmak için ${thr.pairs} çift` }, ...sub('Çift aç', `${c.pairs.length}/${thr.pairs}`, pOk)));
-      if (mine && this.v.settings.rules.k5 && !h.players[this.me].declaredPairs) main.append(btn('Çifte git', () => this.act({ type: 'declarePairs' }), 'ghost'));
+      const sub = (main: string, n: string) => [el('span', {}, main), el('small', {}, n)];
+      const declared = h.players[this.me].declaredPairs;
+      if (mine && h.phase === 'act') {
+        if (!declared) main.append(el('button', { class: `btn act${sOk ? ' primary' : ''}`, onclick: () => this.openSeries() }, ...sub('Seri aç', `${this.fmt(c.total)}/${thr.series}`)));
+        main.append(el('button', { class: `btn act${pOk ? ' primary' : ''}`, onclick: () => this.openPairs() }, ...sub('Çift aç', `${c.pairs.length}/${thr.pairs}`)));
+      } else {
+        if (!declared) main.append(el('span', { class: `count${sOk ? ' ok' : ''}` }, `Seri ${this.fmt(c.total)}`));
+        main.append(el('span', { class: `count${pOk ? ' ok' : ''}` }, `Çift ${c.pairs.length}`));
+      }
+      if (mine && this.v.settings.rules.k5 && !declared) main.append(btn('Çifte git', () => this.act({ type: 'declarePairs' }), 'ghost'));
     }
     if (mine && h.phase === 'act') {
       if (opened !== 'none' && sel.length >= 2) main.append(btn('İndir', () => this.laySelected(), 'primary'));
@@ -579,7 +591,7 @@ export class Table {
     for (const t of this.timerEls) {
       const left = Math.max(0, t.deadline - now);
       if (t.el.classList.contains('ring')) t.el.style.setProperty('--p', String(Math.min(1, left / t.total)));
-      else if (t.el.classList.contains('tbar')) {
+      else if (t.el.classList.contains('tbar') || t.el.classList.contains('turnline')) {
         (t.el.firstElementChild as HTMLElement).style.width = `${Math.min(100, (left / t.total) * 100)}%`;
         t.el.classList.toggle('low', left < 8000);
         const sec = Math.ceil(left / 1000);

@@ -150,8 +150,17 @@ function home(): HTMLElement {
       el('div', { class: 'or' }, el('span', {}, urlCode ? 'ya da' : 'ya da koda katıl')),
       urlCode ? el('button', { class: 'btn ghost', onclick: () => { history.replaceState(null, '', '/'); render(); } }, 'Yeni oda kur') : el('div', { class: 'row' }, code, el('button', { class: 'btn', onclick: join }, 'Katıl')),
     ),
+    iosHint(),
     el('button', { class: 'btn ghost small', onclick: () => settingsModal(false) }, '⚙ Ayarlar'),
   );
+}
+
+/** iPhone Safari has no fullscreen API; added to the home screen the game opens fullscreen. */
+function iosHint(): HTMLElement | null {
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone || matchMedia('(display-mode: standalone)').matches;
+  if (!ios || standalone) return null;
+  return el('div', { class: 'card ioshint' }, el('b', {}, 'iPhone’da tam ekran için'), el('span', {}, 'Safari’de alttaki Paylaş ', el('b', {}, '⬆'), ' düğmesine dokun → ', el('b', {}, 'Ana Ekrana Ekle'), '. Oyunu oradan açınca adres çubuğu olmadan tam ekran açılır.'));
 }
 
 function lobby(st: State): HTMLElement {
