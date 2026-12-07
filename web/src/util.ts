@@ -79,24 +79,33 @@ function blip(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0
   g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(gain, t0 + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
   o.connect(g).connect(a.destination); o.start(t0); o.stop(t0 + dur + 0.02);
 }
-function clack(gain = 0.12) {
+/** Wooden tile knock: a short filtered click on top of a low thump. */
+function knock(gain = 0.5, pitch = 1) {
   const a = ctx(); if (!a) return;
-  const len = Math.floor(a.sampleRate * 0.05);
+  const t0 = a.currentTime;
+  const len = Math.floor(a.sampleRate * 0.06);
   const buf = a.createBuffer(1, len, a.sampleRate); const d = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 6);
-  const s = a.createBufferSource(); s.buffer = buf;
-  const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2200; f.Q.value = 1.2;
-  const g = a.createGain(); g.gain.value = gain;
-  s.connect(f).connect(g).connect(a.destination); s.start();
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 8);
+  const n = a.createBufferSource(); n.buffer = buf;
+  const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1700 * pitch; f.Q.value = 2.5;
+  const ng = a.createGain(); ng.gain.value = gain;
+  n.connect(f).connect(ng).connect(a.destination); n.start(t0);
+  const o = a.createOscillator(); const og = a.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(260 * pitch, t0); o.frequency.exponentialRampToValueAtTime(110 * pitch, t0 + 0.08);
+  og.gain.setValueAtTime(gain * 0.9, t0); og.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.1);
+  o.connect(og).connect(a.destination); o.start(t0); o.stop(t0 + 0.12);
 }
 export const sfx = {
-  tile: () => clack(0.14),
-  draw: () => clack(0.08),
-  turn: () => { blip(660, 0.12, 'sine', 0.06); blip(880, 0.16, 'sine', 0.06, 0.1); },
-  open: () => { blip(523, 0.12, 'triangle', 0.07); blip(659, 0.12, 'triangle', 0.07, 0.09); blip(784, 0.2, 'triangle', 0.07, 0.18); },
-  bad: () => blip(180, 0.25, 'sawtooth', 0.05),
-  win: () => [523, 659, 784, 1046].forEach((f, i) => blip(f, 0.22, 'triangle', 0.07, i * 0.12)),
-  tick: () => blip(1200, 0.03, 'square', 0.02),
+  /** tile put down on the table */
+  tile: () => knock(0.55, 1),
+  /** tile picked up (deck or side) */
+  draw: () => { knock(0.32, 1.45); },
+  /** your turn: a clear two-tone bell */
+  turn: () => { blip(784, 0.18, 'triangle', 0.16); blip(1175, 0.32, 'triangle', 0.16, 0.13); },
+  open: () => { blip(523, 0.12, 'triangle', 0.12); blip(659, 0.12, 'triangle', 0.12, 0.09); blip(784, 0.22, 'triangle', 0.12, 0.18); },
+  bad: () => blip(180, 0.25, 'sawtooth', 0.07),
+  win: () => [523, 659, 784, 1046].forEach((f, i) => blip(f, 0.24, 'triangle', 0.12, i * 0.12)),
+  tick: () => blip(1200, 0.04, 'square', 0.04),
   unlock: () => { ctx(); },
 };
 

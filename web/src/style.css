@@ -184,8 +184,10 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .pbar.turn .pcnt { color: #5a3a00; } .pbar.turn .pscore { background: rgba(0,0,0,.18); color: #2a1a00; }
 .pbar.left, .pbar.right { flex-direction: column; justify-content: flex-start; padding: 6px 2px; gap: 5px; }
 .pbar.left { grid-area: pl; } .pbar.right { grid-area: pr; }
-.pbar.left .pname, .pbar.right .pname { writing-mode: vertical-rl; flex: 1; min-height: 0; text-align: center; }
-.pbar.left .pname { transform: rotate(180deg); }
+.pbar.left .pname, .pbar.right .pname { flex: 1; min-height: 0; align-self: stretch; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; overflow: hidden; }
+.pbar.left .nm, .pbar.right .nm { writing-mode: vertical-rl; text-orientation: mixed; overflow: hidden; text-overflow: ellipsis; max-height: 100%; }
+.pbar.left .nm { transform: rotate(180deg); }
+.pbar.left .pname .bt, .pbar.right .pname .bt { margin: 0; }
 .pbar.left .pscore, .pbar.right .pscore { padding: 1px 4px; font-size: .64rem; }
 .pbar.left .badge, .pbar.right .badge, .pbar.left .pen, .pbar.right .pen { font-size: .5rem; padding: 0 3px; }
 .pbar.top { justify-self: center; padding: 2px 10px 2px 2px; border-radius: 999px; }

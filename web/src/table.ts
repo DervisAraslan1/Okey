@@ -72,10 +72,15 @@ export class Table {
     });
     this.tickHandle = window.setInterval(() => this.tick(), 250);
     window.addEventListener('resize', this.onResize);
+    // re-measure whenever the table area settles or changes size (first paint, address bar, rotation)
+    this.ro = new ResizeObserver(() => this.layoutBoard());
+    this.ro.observe(this.root);
   }
 
   private onResize = () => { if (this.st?.view?.hand) this.layoutBoard(); };
-  destroy() { clearInterval(this.tickHandle); window.removeEventListener('resize', this.onResize); }
+  private ro: ResizeObserver;
+  private boardSize = '';
+  destroy() { clearInterval(this.tickHandle); window.removeEventListener('resize', this.onResize); this.ro.disconnect(); }
 
   // ---------- helpers ----------
   private get v(): PublicMatchView { return this.st!.view!; }
@@ -264,18 +269,20 @@ export class Table {
 
   private sounds(prev: State | null, st: State) {
     const h = st.view!.hand!;
+    const ph = prev?.view?.hand;
+    const same = ph && ph.handNumber === h.handNumber;
+    if (same) {
+      const pileSum = (x: PublicHand) => x.discards.reduce((n, d) => n + d.length, 0);
+      if (h.melds.length > ph.melds.length) sfx.open();
+      else if (pileSum(h) > pileSum(ph)) sfx.tile();                                   // a tile was thrown
+      else if (h.deckCount < ph.deckCount || pileSum(h) < pileSum(ph)) sfx.draw();     // drawn from deck or side
+    }
     const key = `${h.handNumber}:${h.turnIndex}`;
     if (key !== this.lastTurnKey) {
-      if (this.lastTurnKey && prev?.view?.hand) sfx.tile();
       this.lastTurnKey = key;
-      if (h.turnSeat === st.seat && h.phase !== 'finished') { sfx.turn(); vibrate(30); }
+      if (h.turnSeat === st.seat && h.phase !== 'finished') { setTimeout(() => sfx.turn(), same ? 260 : 0); vibrate(40); }
     }
-    const ph = prev?.view?.hand;
-    if (ph && ph.handNumber === h.handNumber) {
-      if (h.melds.length > ph.melds.length) sfx.open();
-      else if (h.deckCount < ph.deckCount) sfx.draw();
-    }
-    if (h.phase === 'finished' && ph && ph.phase !== 'finished') { if (h.result?.finisherSeat === st.seat) sfx.win(); else sfx.tile(); }
+    if (h.phase === 'finished' && ph && ph.phase !== 'finished') { if (h.result?.finisherSeat === st.seat) sfx.win(); else sfx.open(); }
   }
 
   private logToasts() {
@@ -364,7 +371,9 @@ export class Table {
     if (this.pilesOpen) kids.push(this.pilesOverlay());
     if (h.phase === 'finished' && h.result) kids.push(this.resultOverlay());
     this.root.replaceChildren(...kids);
+    this.boardSize = '';
     this.layoutBoard();
+    requestAnimationFrame(() => this.layoutBoard());
     this.markTargets();
     this.chatBubbles();
     this.tick(true);
@@ -427,7 +436,7 @@ export class Table {
     const botTag = sv?.bot || sv?.away || sv?.auto ? el('span', { class: 'bt' }, 'BOT') : null;
     return el('div', { class: `pbar ${pos}${turn ? ' turn' : ''}`, 'data-seat': String(seat), title: this.name(seat) },
       this.avatarEl(seat, turn),
-      el('div', { class: 'pname' }, this.short(seat), botTag),
+      el('div', { class: 'pname' }, el('span', { class: 'nm' }, this.short(seat)), botTag),
       el('div', { class: 'pscore' }, this.fmt(this.v.totals[seat])),
       el('div', { class: 'pcnt' }, `${p.tileCount} taş`),
       this.seatBadge(seat), this.penaltyEl(seat));
@@ -472,8 +481,13 @@ export class Table {
     const melds = h.melds.filter((m) => m.kind !== 'pair');
     const pairs = h.melds.filter((m) => m.kind === 'pair');
     const W = board.clientWidth - 12; const H = board.clientHeight - 10;
+    const size = `${W}x${H}:${h.melds.length}`;
+    if (size === this.boardSize) return; // nothing changed since the last layout
+    this.boardSize = size;
+    if (W < 50 || H < 30) return;
     const g = 2; const zg = 10; const ratio = 1.36;
-    const cap = Math.min(parseFloat(getComputedStyle(board).getPropertyValue('--tw')) * 0.8 || 40, 44);
+    const rackTile = this.rack.root.querySelector('.tile') as HTMLElement | null;
+    const cap = Math.min(rackTile ? rackTile.offsetWidth * 0.8 : 40, 44);
     let pick = { cw: 8, rows: Math.max(1, melds.length, pairs.length), z: 1, pcols: pairs.length ? 1 : 0 };
     for (let cw = cap; cw >= 8; cw -= 0.5) {
       const ch = cw * ratio;

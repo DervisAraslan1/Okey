@@ -256,3 +256,6 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 render();
 connect();
+
+// browsers only start sound after a touch; do it on every touch (cheap) so a page opened from a link also has sound
+window.addEventListener('pointerdown', () => sfx.unlock(), { passive: true });
