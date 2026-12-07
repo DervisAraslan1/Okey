@@ -150,9 +150,40 @@ function home(): HTMLElement {
       el('div', { class: 'or' }, el('span', {}, urlCode ? 'ya da' : 'ya da koda katıl')),
       urlCode ? el('button', { class: 'btn ghost', onclick: () => { history.replaceState(null, '', '/'); render(); } }, 'Yeni oda kur') : el('div', { class: 'row' }, code, el('button', { class: 'btn', onclick: join }, 'Katıl')),
     ),
-    iosHint(),
+    installCard(),
     el('button', { class: 'btn ghost small', onclick: () => settingsModal(false) }, '⚙ Ayarlar'),
   );
+}
+
+// ---------- install as an app ----------
+type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> };
+let installEvt: InstallPrompt | null = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e as InstallPrompt; if (!state?.room) render(); });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('Okey yüklendi, ana ekrandan açabilirsin', 'good', 4000); if (!state?.room) render(); });
+const isStandalone = () => (navigator as Navigator & { standalone?: boolean }).standalone === true || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+async function installApp() {
+  if (installEvt) {
+    const e = installEvt; installEvt = null;
+    await e.prompt();
+    const r = await e.userChoice.catch(() => ({ outcome: 'dismissed' }));
+    if (r.outcome !== 'accepted') installEvt = e;
+    return;
+  }
+  if (isIOS()) toast('Safari’de alttaki Paylaş ⬆ → Ana Ekrana Ekle', 'info', 6000);
+  else if (!navigator.onLine) toast('Yüklemek için internete bağlı olman lazım', 'bad', 5000);
+  else toast('Chrome menüsü ⋮ → “Uygulamayı yükle” ya da “Ana ekrana ekle”', 'info', 6000);
+}
+
+/** "Install" card on the home screen; hidden once the game runs as an app. */
+function installCard(): HTMLElement | null {
+  if (isStandalone()) return null;
+  if (isIOS()) return iosHint();
+  return el('div', { class: 'card ioshint' },
+    el('b', {}, 'Uygulama olarak yükle'),
+    el('span', {}, 'Ana ekrandan tek dokunuşla, adres çubuğu olmadan tam ekran açılır.'),
+    el('button', { class: 'btn primary', onclick: () => void installApp() }, '📲 Uygulamayı yükle'));
 }
 
 /** iPhone Safari has no fullscreen API; added to the home screen the game opens fullscreen. */
@@ -233,6 +264,7 @@ function settingsModal(inGame: boolean) {
       el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: prefs.sound, onchange: (e: Event) => { prefs.sound = (e.target as HTMLInputElement).checked; } }), ' Ses'),
       el('div', { class: 'row' },
         document.fullscreenEnabled ? el('button', { class: 'btn ghost', onclick: () => fullscreen() }, 'Tam ekran') : null,
+        isStandalone() ? null : el('button', { class: 'btn ghost', onclick: () => void installApp() }, '📲 Yükle'),
         inGame && state?.room.phase === 'playing' && state.seat !== null && !state.room.seats[state.seat]?.auto
           ? el('button', { class: 'btn ghost', title: 'Kısa bir ara: bot senin yerine oynar, istediğinde dönersin', onclick: () => { send({ t: 'auto', on: true }); close(); } }, '🤖 Bota devret') : null,
         inGame ? el('button', { class: 'btn ghost', onclick: () => { close(); leave(); } }, 'Masadan kalk') : null,
