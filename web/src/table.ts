@@ -286,22 +286,26 @@ export class Table {
     const layout = el('div', { class: `layout${this.myTurn() ? ' myturn' : ''}` },
       el('div', { class: 'g-top' },
         el('div', { class: 'topl' },
-          el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, '☰'),
+          el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, el('span', { class: 'ic-menu' })),
           this.chatButton(),
-          el('button', { class: 'icon', title: 'Atılan taşlar', onclick: () => this.openPiles() }, '🗂')),
+          el('button', { class: 'icon', title: 'Atılan taşlar', onclick: () => this.openPiles() }, el('span', { class: 'ic-piles' }))),
         top,
-        el('div', { class: 'handinfo' }, `El ${h.handNumber}/${this.v.settings.hands}`, el('br'), this.okeyText())),
-      left, right, tl, tr, bl, br,
-      this.meldsEl(),
+        el('div', { class: 'topr' },
+          el('span', { class: 'chip' }, `El ${h.handNumber}/${this.v.settings.hands}`),
+          el('span', { class: 'chip okeychip' }, 'Okey', tileEl(this.okeyTile(), { small: true })))),
+      left, right,
+      el('div', { class: 'board' }, this.meldsEl()),
+      tl, tr, bl, br,
       el('div', { class: 'g-bar' },
         this.myInfo(),
-        this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, '🤖 Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
-        el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true })),
-        el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
-          tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount)))),
-      el('div', { class: 'g-sl' }, round('Seri diz', () => this.rack.arrangeSeries(ctx), 'Serilere göre diz'), round('Renk', () => this.rack.sortColor(), 'Renge göre diz')),
+        this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, 'Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
+        el('div', { class: 'stock' },
+          el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true }), el('span', { class: 'lbl' }, 'gösterge')),
+          el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
+            tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount)), el('span', { class: 'lbl' }, 'deste')))),
+      el('div', { class: 'g-sl' }, round('Seri diz', () => this.rack.arrangeSeries(ctx), 'Serilere göre diz'), round('Renk', () => this.rack.sortColor(), 'Renge göre sırala')),
       el('div', { class: 'g-rack' }, this.rack.root),
-      el('div', { class: 'g-sr' }, round('Çift diz', () => this.rack.arrangePairs(ctx), 'Çiftlere göre diz')),
+      el('div', { class: 'g-sr' }, round('Çift diz', () => this.rack.arrangePairs(ctx), 'Çiftlere göre diz'), round('Sayı', () => this.rack.sortNumber(), 'Sayıya göre sırala')),
     );
     const kids: Node[] = [layout];
     if (!this.portraitOk) kids.push(el('div', { class: 'rotate' }, el('div', { class: 'phone' }), el('b', {}, 'Telefonu yan çevir'), el('span', { class: 'dim' }, 'Istaka yan ekranda rahat sığıyor.'), el('button', { class: 'btn ghost', onclick: () => { this.portraitOk = true; this.render(); } }, 'Böyle devam et')));
@@ -312,6 +316,8 @@ export class Table {
     this.chatBubbles();
     this.tick(true);
   }
+
+  private okeyTile(): Tile { const o = this.h.okey; return { id: -1, color: o.color, number: o.number } as Tile; }
 
   private okeyText() {
     const o = this.h.okey;
@@ -338,32 +344,39 @@ export class Table {
     return el('span', { class: `pen${p > 0 ? ' bad' : ' good'}`, title: 'Bu eldeki ceza/bonus' }, `${p > 0 ? '+' : ''}${p}`);
   }
 
-  private opponent(seat: number, pos: 'top' | 'left' | 'right'): HTMLElement {
+  private avatarEl(seat: number, turn: boolean): HTMLElement {
     const sv = this.st!.room.seats[seat];
+    const av = el('div', { class: `avatar${turn ? ' turn' : ''}` }, el('span', {}, seat === this.me ? 'S' : this.short(seat).slice(0, 1).toUpperCase()));
+    if (sv?.bot || sv?.away || sv?.auto) av.append(el('i', { class: 'botmark', title: sv.bot ? 'Bot' : 'Bot oynuyor' }, 'BOT'));
+    if (turn) {
+      const ring = el('div', { class: 'ring' });
+      av.append(ring);
+      this.timerEls.push({ el: ring, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: seat === this.me });
+    }
+    return av;
+  }
+
+  /** One player card, same design for every seat. */
+  private opponent(seat: number, pos: 'top' | 'left' | 'right'): HTMLElement {
     const p = this.h.players[seat];
     const turn = this.h.turnSeat === seat && this.h.phase !== 'finished';
-    const avatar = el('div', { class: `avatar${turn ? ' turn' : ''}` }, el('span', {}, (sv?.name ?? '?').replace(/^Bot /, '').slice(0, 1).toUpperCase()));
-    if (turn) { const ring = el('div', { class: 'ring' }); avatar.append(ring); this.timerEls.push({ el: ring, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: false }); }
-    const info = el('div', { class: 'oinfo' },
-      el('div', { class: 'oname', title: sv?.name ?? '' }, sv?.bot ? '🤖 ' : '', this.short(seat), sv?.away || sv?.auto ? el('span', { class: 'tag warn' }, 'bot') : null),
-      el('div', { class: 'ometa' }, el('span', { class: 'tc' }, `${p.tileCount} taş · ${this.fmt(this.v.totals[seat])}`), this.penaltyEl(seat), this.seatBadge(seat)),
-    );
-    return el('div', { class: `opp ${pos}`, 'data-seat': String(seat) }, avatar, info);
+    return el('div', { class: `plate ${pos}${turn ? ' turn' : ''}`, 'data-seat': String(seat) },
+      this.avatarEl(seat, turn),
+      el('div', { class: 'pinfo' },
+        el('div', { class: 'pname', title: this.name(seat) }, this.short(seat)),
+        el('div', { class: 'pmeta' }, el('span', {}, `${p.tileCount} taş`), el('b', {}, this.fmt(this.v.totals[seat]))),
+        el('div', { class: 'pbadges' }, this.seatBadge(seat), this.penaltyEl(seat))));
   }
 
   private myInfo(): HTMLElement {
-    const p = this.h.players[this.me];
     const turn = this.myTurn();
-    const box = el('div', { class: `meinfo${turn ? ' turn' : ''}`, 'data-seat': String(this.me) },
-      el('div', { class: 'mename' }, 'Sen', this.seatBadge(this.me)),
-      el('div', { class: 'ometa' }, el('span', { class: 'pts' }, `${this.fmt(this.v.totals[this.me])} puan`), this.penaltyEl(this.me)),
-    );
-    if (turn) {
-      const bar = el('div', { class: 'tbar' }, el('i'));
-      box.append(bar);
-      this.timerEls.push({ el: bar, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: true });
-    }
-    void p;
+    const box = el('div', { class: `plate me${turn ? ' turn' : ''}`, 'data-seat': String(this.me) },
+      el('div', { class: 'pinfo' },
+        el('div', { class: 'pname' }, 'Sen', el('b', { class: 'pts' }, this.fmt(this.v.totals[this.me]))),
+        el('div', { class: 'pbadges' }, this.seatBadge(this.me), this.penaltyEl(this.me)),
+        turn ? el('div', { class: 'tbar' }, el('i')) : null));
+    const bar = box.querySelector('.tbar') as HTMLElement | null;
+    if (bar) this.timerEls.push({ el: bar, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: true });
     return box;
   }
 
@@ -419,11 +432,11 @@ export class Table {
     if (opened === 'none' && h.phase !== 'finished') {
       const c = this.rackCount();
       const thr = this.threshold();
-      main.append(el('span', { class: `count${c.total >= thr.series ? ' ok' : ''}` }, `Seri ${this.fmt(c.total)}`), el('span', { class: `count${c.pairs.length >= thr.pairs ? ' ok' : ''}` }, `Çift ${c.pairs.length}`));
-      if (mine && h.phase === 'act') {
-        if (!h.players[this.me].declaredPairs) main.append(btn('Seri aç', () => this.openSeries(), c.total >= thr.series ? 'primary' : '', false));
-        main.append(btn('Çift aç', () => this.openPairs(), c.pairs.length >= thr.pairs ? 'primary' : '', false));
-      }
+      const sOk = c.total >= thr.series, pOk = c.pairs.length >= thr.pairs;
+      const sub = (main: string, n: string, ok: boolean) => [el('span', {}, main), el('small', { class: ok ? 'ok' : '' }, n)];
+      const canOpen = mine && h.phase === 'act';
+      if (!h.players[this.me].declaredPairs) main.append(el('button', { class: `btn act${sOk ? ' primary' : ''}`, disabled: !canOpen, onclick: () => this.openSeries(), title: `Seri açmak için ${thr.series}` }, ...sub('Seri aç', `${this.fmt(c.total)}/${thr.series}`, sOk)));
+      main.append(el('button', { class: `btn act${pOk ? ' primary' : ''}`, disabled: !canOpen, onclick: () => this.openPairs(), title: `Çift açmak için ${thr.pairs} çift` }, ...sub('Çift aç', `${c.pairs.length}/${thr.pairs}`, pOk)));
       if (mine && this.v.settings.rules.k5 && !h.players[this.me].declaredPairs) main.append(btn('Çifte git', () => this.act({ type: 'declarePairs' }), 'ghost'));
     }
     if (mine && h.phase === 'act') {

@@ -133,6 +133,18 @@ export class Rack {
     this.layout(groups, []);
   }
 
+  /** Same numbers next to each other (sets), okey tiles last. */
+  sortNumber() {
+    const num = (t: Tile) => (this.sortKey(t) >= 1000 ? 99 : this.sortKey(t) % 20);
+    const ts = [...this.tiles.values()].sort((a, b) => num(a) - num(b) || this.sortKey(a) - this.sortKey(b));
+    const groups: Tile[][] = [];
+    for (const t of ts) {
+      const g = groups[groups.length - 1];
+      if (g && num(g[0]) === num(t)) g.push(t); else groups.push([t]);
+    }
+    this.layout(groups, []);
+  }
+
   arrangeSeries(ctx: MeldContext) {
     const all = [...this.tiles.values()];
     const pk = bestPacking(all, ctx);
