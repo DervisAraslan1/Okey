@@ -160,9 +160,16 @@ export class Rack {
     this.layout(groups, []);
   }
 
-  arrangeSeries(ctx: MeldContext) {
+  /** Best series arrangement. The okey stays out of the melds whenever the hand reaches `need` without it:
+   * an okey on the table can be stolen (+101 to whoever laid it). */
+  arrangeSeries(ctx: MeldContext, need = 101) {
     const all = [...this.tiles.values()];
-    const pk = bestPacking(all, ctx);
+    const okeys = all.filter((t) => isOkeyTile(t, ctx.okey));
+    let pk = bestPacking(all, ctx);
+    if (okeys.length) {
+      const bare = bestPacking(all.filter((t) => !isOkeyTile(t, ctx.okey)), ctx);
+      if (bare.points >= need || bare.points >= pk.points) pk = { ...bare, leftover: [...bare.leftover, ...okeys] };
+    }
     const groups = pk.groups.map((g) => g.tiles.map((x) => x.tile));
     const rest = pk.leftover.sort((a, b) => this.sortKey(a) - this.sortKey(b));
     this.layout(groups, rest);

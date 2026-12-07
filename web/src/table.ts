@@ -32,7 +32,7 @@ const LOG_TEXT: Record<string, (p: Record<string, string | number>) => string> =
   'action.okeyTaken': () => 'okeyi geri aldı',
   'penalty.sideReturn': (p) => `yandan aldığını kullanamadı +${p.points}`,
   'penalty.k2': (p) => `yandan açtırdı +${p.points}`,
-  'penalty.okeyStolen': (p) => `okeyi çalındı +${p.points}`,
+  'penalty.okeyStolen': (p) => `masadaki okeyi çalındı +${p.points} (okeyi yere koyan ceza yer)`,
   'penalty.islekCalled': (p) => `İŞLEK! +${p.points}`,
   'penalty.okeyDiscard': (p) => `okey attı +${p.points}`,
   'penalty.islekDiscard': (p) => `işlek attı +${p.points}`,
@@ -61,6 +61,7 @@ export class Table {
   private pilesScroll = 0;
   private pilesOpen = false;
   private portraitOk = false;
+  private okeyWarned = false;
 
   constructor(private d: TableDeps) {
     this.rack = new Rack({
@@ -237,7 +238,12 @@ export class Table {
   private openSeries() {
     const c = this.rackCount();
     if (c.total < this.threshold().series) { toast(`Dizdiğin perler ${this.fmt(c.total)}, ${this.threshold().series} lazım. "Seri diz" ile otomatik dizebilirsin.`, 'bad', 3500); return; }
-    this.act({ type: 'open', kind: 'series', melds: c.series });
+    const go = () => this.act({ type: 'open', kind: 'series', melds: c.series });
+    if (c.series.some((m) => m.tiles.some((t) => t.joker))) {
+      void ask('Okeyi masaya koyuyorsun. Bir rakip okeyin yerine gerçek taşı koyup okeyi alırsa sen +101 yersin. "Seri diz" okeysiz açılabiliyorsa okeyi dışarıda bırakır. Yine de açılsın mı?', 'Aç').then((ok) => ok && go());
+      return;
+    }
+    go();
   }
 
   private openPairs() {
@@ -251,6 +257,12 @@ export class Table {
     const opened = this.iAmOpened();
     const m = this.build(sel, true);
     if (!m) { toast('Seçtiğin taşlar per olmuyor', 'bad'); sfx.bad(); return; }
+    if (m.tiles.some((t) => t.joker) && !this.okeyWarned) {
+      this.okeyWarned = true;
+      void ask('Bu perde okey var. Rakip okeyin yerine gerçek taşı koyup okeyi alırsa sen +101 yersin. Yine de indirilsin mi?', 'İndir').then((ok) => { if (ok) this.laySelected(); else this.okeyWarned = false; });
+      return;
+    }
+    this.okeyWarned = false;
     if (m.kind === 'pair') {
       const area = opened === 'pairs' ? this.me : this.h.players.find((p) => p.opened === 'pairs')?.seat;
       if (area === undefined) return toast('Çift indirmek için çift açan biri olmalı', 'bad');
@@ -375,7 +387,7 @@ export class Table {
         this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, 'Bot senin yerine oynuyor'), el('button', { class: 'btn primary', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
 ),
       el('div', { class: 'g-rack' },
-        el('div', { class: 'sorts' }, sortBtn('Seri diz', () => this.rack.arrangeSeries(ctx)), sortBtn('Renk', () => this.rack.sortColor())),
+        el('div', { class: 'sorts' }, sortBtn('Seri diz', () => this.rack.arrangeSeries(ctx, this.iAmOpened() === 'none' ? this.threshold().series : 0)), sortBtn('Renk', () => this.rack.sortColor())),
         this.rack.root,
         el('div', { class: 'sorts' }, sortBtn('Çift diz', () => this.rack.arrangePairs(ctx)), sortBtn('Sayı', () => this.rack.sortNumber()))),
     );
