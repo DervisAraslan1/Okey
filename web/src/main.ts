@@ -1,0 +1,231 @@
+// App shell: connection, home, lobby, settings; hands the table to Table.
+import './style.css';
+import type { TableSettings } from '@okey/engine';
+import { RULES, errorText, type ClientMsg, type ServerMsg } from '@okey/shared';
+import { Table } from './table';
+import { el, prefs, sfx, THEMES, toast } from './util';
+
+type State = Extract<ServerMsg, { t: 'state' }>;
+
+const app = document.getElementById('app')!;
+document.documentElement.dataset.theme = prefs.theme;
+
+// ---------- connection ----------
+let ws: WebSocket | null = null;
+let queue: ClientMsg[] = [];
+let retry = 0;
+let online = false;
+let offset = 0; // server clock - local clock
+let state: State | null = null;
+let inRoom: string | null = null;
+let table: Table | null = null;
+let helloDone = false;
+
+function connect() {
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    online = true; retry = 0;
+    ws!.send(JSON.stringify({ t: 'hello', token: prefs.token, name: prefs.name || 'Oyuncu' } satisfies ClientMsg));
+    const q = queue; queue = [];
+    for (const m of q) ws!.send(JSON.stringify(m));
+    netBadge();
+  };
+  ws.onmessage = (e) => onMsg(JSON.parse(e.data) as ServerMsg);
+  ws.onclose = () => {
+    online = false; netBadge();
+    setTimeout(connect, Math.min(8000, 500 * 2 ** retry++));
+  };
+}
+
+function send(m: ClientMsg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+  else queue.push(m);
+}
+
+function netBadge() {
+  let b = document.getElementById('net');
+  if (online) { b?.remove(); return; }
+  if (!b) { b = el('div', { id: 'net' }, 'Bağlantı koptu, yeniden bağlanıyor…'); document.body.append(b); }
+}
+
+setInterval(() => { if (online) send({ t: 'ping' }); }, 25_000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ws && ws.readyState !== WebSocket.OPEN) { try { ws.close(); } catch { /* */ } } });
+
+function onMsg(m: ServerMsg) {
+  switch (m.t) {
+    case 'hello':
+      helloDone = true;
+      inRoom = m.room;
+      if (!m.room) {
+        const code = codeFromUrl();
+        if (code && prefs.name) send({ t: 'join', code });
+        else render();
+      }
+      break;
+    case 'state':
+      offset = m.now - Date.now();
+      state = m;
+      inRoom = m.room.code;
+      if (location.pathname !== '/' + m.room.code) history.replaceState(null, '', '/' + m.room.code);
+      render();
+      break;
+    case 'left':
+      state = null; inRoom = null;
+      history.replaceState(null, '', '/');
+      render();
+      break;
+    case 'error':
+      toast(errorText(m.code), 'bad');
+      sfx.bad();
+      if (m.code === 'ROOM_NOT_FOUND') { history.replaceState(null, '', '/'); render(); }
+      break;
+    case 'pong':
+      offset = m.now - Date.now();
+      break;
+  }
+}
+
+function codeFromUrl(): string | null {
+  const c = location.pathname.replace(/^\//, '').toUpperCase();
+  return /^[A-Z0-9]{5}$/.test(c) ? c : null;
+}
+
+// ---------- screens ----------
+function render() {
+  if (!helloDone) { app.replaceChildren(el('div', { class: 'splash' }, el('div', { class: 'logo' }, '101'), el('p', {}, 'Bağlanıyor…'))); return; }
+  if (!state || !inRoom) { destroyTable(); app.replaceChildren(home()); return; }
+  if (state.room.phase === 'lobby') { destroyTable(); app.replaceChildren(lobby(state)); return; }
+  if (!table) {
+    table = new Table({
+      send: (action) => send({ t: 'act', action }),
+      leave: () => leave(),
+      again: () => send({ t: 'again' }),
+      chat: (text) => send({ t: 'chat', text }),
+      openSettings: () => settingsModal(true),
+      clockOffset: () => offset,
+    });
+  }
+  table.update(state);
+  if (app.firstElementChild !== table.root) app.replaceChildren(table.root);
+}
+
+function destroyTable() { table?.destroy(); table = null; }
+
+function leave() {
+  if (state?.room.phase === 'playing' && !confirm('Oyundan çıkarsan yerine bot oynar. Çıkılsın mı?')) return;
+  send({ t: 'leave' });
+}
+
+function nameInput(): HTMLInputElement {
+  const i = el('input', { class: 'name', maxlength: 16, placeholder: 'Adın', value: prefs.name, autocomplete: 'nickname' }) as HTMLInputElement;
+  i.addEventListener('input', () => { prefs.name = i.value.trim(); });
+  return i;
+}
+
+function needName(i: HTMLInputElement): boolean {
+  const n = i.value.trim();
+  if (!n) { toast('Önce adını yaz', 'bad'); i.focus(); return true; }
+  prefs.name = n;
+  send({ t: 'hello', token: prefs.token, name: n });
+  return false;
+}
+
+function home(): HTMLElement {
+  const name = nameInput();
+  const urlCode = codeFromUrl();
+  const code = el('input', { class: 'code', maxlength: 5, placeholder: 'ODA KODU', value: urlCode ?? '', autocapitalize: 'characters' }) as HTMLInputElement;
+  code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
+  const join = () => { sfx.unlock(); if (needName(name)) return; if (code.value.length !== 5) { toast('5 haneli oda kodunu yaz', 'bad'); code.focus(); return; } send({ t: 'join', code: code.value }); };
+  const create = () => { sfx.unlock(); if (needName(name)) return; send({ t: 'create' }); };
+  code.addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
+  return el('div', { class: 'home' },
+    el('div', { class: 'brand' }, el('div', { class: 'logo' }, '101'), el('h1', {}, 'Okey'), el('p', { class: 'dim' }, 'Arkadaşlarınla 101 okey. Eksik kalırsa botlar oturur.')),
+    el('div', { class: 'card form' },
+      el('label', {}, 'Adın'), name,
+      urlCode
+        ? el('button', { class: 'btn primary big', onclick: join }, `${urlCode} odasına katıl`)
+        : el('button', { class: 'btn primary big', onclick: create }, 'Oda kur'),
+      el('div', { class: 'or' }, el('span', {}, urlCode ? 'ya da' : 'ya da koda katıl')),
+      urlCode ? el('button', { class: 'btn ghost', onclick: () => { history.replaceState(null, '', '/'); render(); } }, 'Yeni oda kur') : el('div', { class: 'row' }, code, el('button', { class: 'btn', onclick: join }, 'Katıl')),
+    ),
+    el('button', { class: 'btn ghost small', onclick: () => settingsModal(false) }, '⚙ Ayarlar'),
+  );
+}
+
+function lobby(st: State): HTMLElement {
+  const r = st.room;
+  const host = st.host;
+  const link = `${location.origin}/${r.code}`;
+  const share = async () => {
+    const text = `101 okey oynuyoruz, gel: ${link}`;
+    if (navigator.share) { try { await navigator.share({ title: 'Okey', text, url: link }); return; } catch { /* cancelled */ } }
+    try { await navigator.clipboard.writeText(link); toast('Bağlantı kopyalandı', 'good'); } catch { prompt('Bağlantıyı kopyala:', link); }
+  };
+  const seats = r.seats.map((s, i) => el('div', { class: `seat${s ? '' : ' empty'}${i === st.seat ? ' me' : ''}` },
+    el('div', { class: 'avatar' }, el('span', {}, s ? s.name.replace(/^Bot /, '').slice(0, 1).toUpperCase() : '+')),
+    el('div', { class: 'sname' }, s ? s.name : 'Boş koltuk', s?.host ? el('span', { class: 'tag' }, 'oda sahibi') : null, s?.bot ? el('span', { class: 'tag' }, 'bot') : null, i === st.seat ? el('span', { class: 'tag me' }, 'sen') : null),
+    host && s && i !== st.seat ? el('button', { class: 'btn ghost small', onclick: () => send({ t: 'removeSeat', seat: i }) }, s.bot ? 'Botu kaldır' : 'Çıkar') : null,
+  ));
+  const set = (patch: Partial<TableSettings>) => send({ t: 'settings', settings: patch });
+  const s = r.settings;
+  const opt = <T extends string | number>(label: string, cur: T, vals: [T, string][], f: (v: T) => void) =>
+    el('div', { class: 'opt' }, el('span', { class: 'olabel' }, label), el('div', { class: 'seg' }, ...vals.map(([v, t]) => el('button', { class: cur === v ? 'on' : '', disabled: !host, onclick: () => f(v) }, t))));
+  const rules = RULES.map((ru) => el('label', { class: `rule${s.rules[ru.key] ? ' on' : ''}` },
+    el('input', { type: 'checkbox', checked: s.rules[ru.key], disabled: !host, onchange: (e: Event) => set({ rules: { ...s.rules, [ru.key]: (e.target as HTMLInputElement).checked } }) }),
+    el('span', { class: 'rt' }, el('b', {}, ru.title), el('small', {}, ru.desc))));
+  const empty = r.seats.filter((x) => !x).length;
+  return el('div', { class: 'lobby' },
+    el('div', { class: 'lhead' },
+      el('button', { class: 'btn ghost small', onclick: () => leave() }, '← Çık'),
+      el('div', { class: 'codebox' }, el('span', { class: 'dim' }, 'Oda kodu'), el('b', {}, r.code)),
+      el('button', { class: 'btn', onclick: share }, 'Davet et'),
+    ),
+    el('div', { class: 'lgrid' },
+      el('div', { class: 'card' }, el('h3', {}, 'Masa'), el('div', { class: 'seats' }, ...seats),
+        host && empty ? el('button', { class: 'btn ghost', onclick: () => send({ t: 'addBot' }) }, '+ Bot ekle') : null,
+        host ? el('button', { class: 'btn primary big', onclick: () => send({ t: 'start' }) }, empty ? `Başlat (${empty} boş yere bot oturur)` : 'Başlat') : el('p', { class: 'dim' }, 'Oda sahibinin başlatması bekleniyor…'),
+      ),
+      el('div', { class: 'card' }, el('h3', {}, 'Ayarlar', host ? null : el('small', { class: 'dim' }, ' (oda sahibi değiştirir)')),
+        opt('El sayısı', s.hands, [[5, '5'], [7, '7'], [9, '9'], [11, '11']], (v) => set({ hands: v as TableSettings['hands'] })),
+        opt('Tur süresi', s.turnSeconds, [[20, '20 sn'], [30, '30 sn'], [45, '45 sn'], [60, '60 sn']], (v) => set({ turnSeconds: v })),
+        opt('Mod', s.mode, [['single', 'Tekli'], ['teams', 'Eşli']], (v) => set({ mode: v as TableSettings['mode'] })),
+        el('details', { class: 'rules' }, el('summary', {}, `Ev kuralları (${Object.values(s.rules).filter(Boolean).length} açık)`), ...rules),
+      ),
+    ),
+  );
+}
+
+function settingsModal(inGame: boolean) {
+  const close = () => ov.remove();
+  const name = nameInput();
+  const ov = el('div', { class: 'overlay', onclick: (e: Event) => { if (e.target === ov) close(); } },
+    el('div', { class: 'card settings' },
+      el('h2', {}, 'Ayarlar'),
+      el('label', {}, 'Adın'), name,
+      el('label', {}, 'Tema'),
+      el('div', { class: 'themes' }, ...THEMES.map((t) => el('button', { class: `theme t-${t.id}${prefs.theme === t.id ? ' on' : ''}`, onclick: (e: Event) => { prefs.theme = t.id; ov.querySelectorAll('.theme').forEach((b) => b.classList.remove('on')); (e.currentTarget as HTMLElement).classList.add('on'); } }, el('i'), t.name))),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: prefs.sound, onchange: (e: Event) => { prefs.sound = (e.target as HTMLInputElement).checked; } }), ' Ses'),
+      el('div', { class: 'row' },
+        document.fullscreenEnabled ? el('button', { class: 'btn ghost', onclick: () => fullscreen() }, 'Tam ekran') : null,
+        inGame ? el('button', { class: 'btn ghost', onclick: () => { close(); leave(); } }, 'Masadan kalk') : null,
+        el('button', { class: 'btn primary', onclick: () => { if (prefs.name) send({ t: 'hello', token: prefs.token, name: prefs.name }); close(); } }, 'Tamam'),
+      ),
+      el('p', { class: 'dim small' }, 'Telefonu yan çevir. Ana ekrana ekleyince uygulama gibi açılır.'),
+    ),
+  );
+  document.body.append(ov);
+}
+
+async function fullscreen() {
+  try {
+    await document.documentElement.requestFullscreen();
+    const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    await o.lock?.('landscape').catch(() => undefined);
+  } catch { /* not supported */ }
+}
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+
+render();
+connect();

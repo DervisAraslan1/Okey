@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+*.log
+.env
+server/test/.data-e2e-*/
+server/data/
+server/data-test/

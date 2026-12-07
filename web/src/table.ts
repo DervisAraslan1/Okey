@@ -1,0 +1,513 @@
+// Game table screen: opponents, melds, discards, deck, actions, hand/match results.
+import {
+  buildSlots, canReplaceJoker, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
+  type Action, type Meld, type MeldContext, type MeldInput, type PrivateHandView, type PublicHand, type PublicMatchView, type Tile,
+} from '@okey/engine';
+import type { RoomView, ServerMsg } from '@okey/shared';
+import { Rack } from './rack';
+import { ask, el, sfx, tileEl, tileText, toast, vibrate } from './util';
+
+type State = Extract<ServerMsg, { t: 'state' }>;
+
+export interface TableDeps {
+  send(a: Action): void;
+  leave(): void;
+  again(): void;
+  chat(text: string): void;
+  openSettings(): void;
+  clockOffset(): number;
+}
+
+const REASON: Record<string, string> = {
+  finisher: 'bitti', teammate: 'eşi bitti', series: 'seri açtı', pairs: 'çift açtı', notOpened: 'açamadı', declaredPairs: 'çifte gitti, açamadı',
+};
+
+const LOG_TEXT: Record<string, (p: Record<string, string | number>) => string> = {
+  'action.openSeries': (p) => `${p.value} ile açtı`,
+  'action.openPairs': (p) => `${p.value} çiftle açtı`,
+  'action.takeSide': () => 'yandan aldı',
+  'action.declarePairs': () => 'çifte gidiyor',
+  'action.okeyTaken': () => 'okeyi geri aldı',
+  'penalty.sideReturn': (p) => `yandan aldığını kullanamadı +${p.points}`,
+  'penalty.k2': (p) => `yandan açtırdı +${p.points}`,
+  'penalty.okeyStolen': (p) => `okeyi çalındı +${p.points}`,
+  'penalty.islekCalled': (p) => `İŞLEK! +${p.points}`,
+  'penalty.okeyDiscard': (p) => `okey attı +${p.points}`,
+  'penalty.islekDiscard': (p) => `işlek attı +${p.points}`,
+  'penalty.openCancel': (p) => `açamadı +${p.points}`,
+  'info.timeout': () => 'süresi doldu',
+  'info.islekWrong': () => 'haksız İŞLEK dedi, -5 sn',
+  'bonus.k6self': (p) => `yüksek açılış ${p.points}`,
+  'bonus.k6others': (p) => `yüksek açılış, herkese +${p.points}`,
+};
+
+const QUICK = ['👍', '😂', '😮', '😡', '🔥', 'Hadi!', 'Eyvah', 'Güzel', 'Bekle', 'Şanslısın'];
+
+export class Table {
+  readonly root = el('div', { class: 'table-screen' });
+  private rack: Rack;
+  private st: State | null = null;
+  private lastLogT = 0;
+  private lastTurnKey = '';
+  private lastChatT = 0;
+  private timerEls: { el: HTMLElement; deadline: number; total: number; mine: boolean }[] = [];
+  private tickHandle = 0;
+  private lastTick = -1;
+  private chatOpen = false;
+  private portraitOk = false;
+
+  constructor(private d: TableDeps) {
+    this.rack = new Rack({
+      onDiscard: (id) => this.discard(id),
+      onMeld: (id, meldId, side, mi) => this.dropOnMeld(id, meldId, side, mi),
+      onSelect: () => this.renderActions(),
+    });
+    this.tickHandle = window.setInterval(() => this.tick(), 250);
+  }
+
+  destroy() { clearInterval(this.tickHandle); }
+
+  // ---------- helpers ----------
+  private get v(): PublicMatchView { return this.st!.view!; }
+  private get h(): PublicHand { return this.st!.view!.hand!; }
+  private get me(): number { return this.st!.seat!; }
+  private get priv(): PrivateHandView | null { return this.st!.priv; }
+  private ctx(): MeldContext { return { okey: this.h.okey, gosterge: this.h.gosterge, k3: this.v.settings.rules.k3 }; }
+  private rel(seat: number) { return (seat - this.me + 4) % 4; }
+  private seatAt(rel: number) { return (this.me + rel) % 4; }
+  private name(seat: number) { return this.st!.room.seats[seat]?.name ?? '—'; }
+  private myTurn() { return this.h.phase !== 'finished' && this.h.turnSeat === this.me; }
+  private iAmOpened() { return this.h.players[this.me].opened; }
+  private fmt(n: number) { return this.v.settings.rules.k7 ? mod3(n) : String(n); }
+  private threshold() {
+    const k4 = this.v.settings.rules.k4;
+    return { series: k4 ? Math.max(101, this.h.highestSeriesOpening + 1) : 101, pairs: k4 ? Math.max(5, this.h.highestPairOpening + 1) : 5 };
+  }
+
+  // ---------- meld building ----------
+  private build(tiles: Tile[], allowPair = true): MeldInput | null {
+    const ctx = this.ctx();
+    const flag = (t: Tile) => ({ tile: t, joker: isOkeyTile(t, ctx.okey) });
+    if (tiles.length === 2) {
+      if (!allowPair) return null;
+      const b = buildSlots('pair', tiles.map(flag), ctx) ?? (ctx.k3 ? buildSlots('pair', tiles.map((t) => ({ tile: t, joker: isOkeyTile(t, ctx.okey) || (t.color === ctx.gosterge.color && t.number === ctx.gosterge.number && t.id !== ctx.gosterge.id) })), ctx) : null);
+      return b ? { kind: 'pair', tiles: b.map((x) => ({ tileId: x.tile.id, joker: x.joker || undefined })) } : null;
+    }
+    if (tiles.length < 3) return null;
+    for (const [kind, order] of [['run', tiles], ['run', tiles.slice().reverse()], ['set', tiles]] as const) {
+      const b = buildSlots(kind, order.map(flag), ctx);
+      if (b) return { kind, tiles: b.map((x) => ({ tileId: x.tile.id, joker: x.joker || undefined })) };
+    }
+    return null;
+  }
+
+  private points(m: MeldInput): number {
+    const ctx = this.ctx();
+    const tiles = m.tiles.map((x) => ({ tile: this.rack.tiles.get(x.tileId)!, joker: !!x.joker }));
+    return meldPoints(m.kind, tiles.map((t) => slotOf(t, ctx)));
+  }
+
+  /** What the current rack arrangement would open with. */
+  private rackCount() {
+    const series: MeldInput[] = []; const pairs: MeldInput[] = [];
+    const used = new Set<number>();
+    for (const b of this.rack.blocks()) {
+      if (b.length >= 3) { const m = this.build(b, false); if (m) { series.push(m); b.forEach((t) => used.add(t.id)); } }
+      else if (b.length === 2) { const m = this.build(b); if (m) pairs.push(m); }
+    }
+    const total = series.reduce((s, m) => s + this.points(m), 0);
+    return { series, pairs, total, used };
+  }
+
+  // ---------- actions ----------
+  private act(a: Action) { this.d.send(a); }
+
+  private discard(id: number) {
+    if (!this.myTurn()) return toast('Sıra sende değil', 'bad');
+    if (this.h.phase === 'draw') return toast('Önce taş çek', 'bad');
+    const t = this.rack.tiles.get(id);
+    const ctx = this.ctx();
+    const last = this.priv?.rack.length === 1 && this.iAmOpened() !== 'none';
+    const go = () => { this.rack.selected.delete(id); this.act({ type: 'discard', tileId: id }); };
+    if (t && !last && !this.v.settings.rules.k9) {
+      if (isOkeyTile(t, ctx.okey)) { void ask('Bu taş okey! Okey atmak +101 ceza. Yine de atılsın mı?', 'At').then((ok) => ok && go()); return; }
+      if (isIslek(t, this.h.melds, ctx)) { void ask(`${tileText(t, ctx.okey)} masadaki bir pere işlenebiliyor (işlek). Atarsan +101 ceza. Yine de atılsın mı?`, 'At').then((ok) => ok && go()); return; }
+    }
+    if (t && this.priv?.sideObligation && this.priv.sideTakenTileId === id) toast('Yandan aldığın taşı atamazsın, geri konur', 'bad');
+    go();
+  }
+
+  private dropOnMeld(id: number, meldId: string, side: 'front' | 'back', mi: number | null) {
+    if (!this.myTurn() || this.h.phase !== 'act') return toast('Şimdi olmaz', 'bad');
+    const meld = this.h.melds.find((m) => m.id === meldId);
+    const t = this.rack.tiles.get(id);
+    if (!meld || !t) return;
+    const ctx = this.ctx();
+    if (mi !== null && meld.tiles[mi]?.joker && canReplaceJoker(meld, mi, t, ctx)) {
+      this.act({ type: 'stealOkey', meldId, index: mi, tileId: id });
+      return;
+    }
+    const joker = isOkeyTile(t, ctx.okey);
+    const ends: ('front' | 'back')[] = meld.kind === 'set' ? ['back'] : side === 'front' ? ['front', 'back'] : ['back', 'front'];
+    for (const end of ends) {
+      if (tryExtend(meld, t, false, end, ctx)) { this.act({ type: 'extend', meldId, tileId: id, end }); return; }
+      if (joker && tryExtend(meld, t, true, end, ctx)) { this.act({ type: 'extend', meldId, tileId: id, end, joker: true }); return; }
+    }
+    toast('Bu taş buraya işlenmez', 'bad'); sfx.bad();
+  }
+
+  private tapMeld(meld: Meld, mi: number | null, ev: MouseEvent) {
+    const sel = this.rack.selectedTiles();
+    if (sel.length !== 1) { if (sel.length > 1) toast('İşlemek için tek taş seç', 'bad'); return; }
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    this.dropOnMeld(sel[0].id, meld.id, ev.clientX < r.left + r.width / 2 ? 'front' : 'back', mi);
+  }
+
+  private openSeries() {
+    const c = this.rackCount();
+    if (c.total < this.threshold().series) { toast(`Dizdiğin perler ${this.fmt(c.total)}, ${this.threshold().series} lazım. "Seri diz" ile otomatik dizebilirsin.`, 'bad', 3500); return; }
+    this.act({ type: 'open', kind: 'series', melds: c.series });
+  }
+
+  private openPairs() {
+    const c = this.rackCount();
+    if (c.pairs.length < this.threshold().pairs) { toast(`${c.pairs.length} çift dizili, ${this.threshold().pairs} lazım. "Çift diz" ile dizebilirsin.`, 'bad', 3500); return; }
+    this.act({ type: 'open', kind: 'pairs', melds: c.pairs });
+  }
+
+  private laySelected() {
+    const sel = this.rack.selectedTiles();
+    const opened = this.iAmOpened();
+    const m = this.build(sel, true);
+    if (!m) { toast('Seçtiğin taşlar per olmuyor', 'bad'); sfx.bad(); return; }
+    if (m.kind === 'pair') {
+      const area = opened === 'pairs' ? this.me : this.h.players.find((p) => p.opened === 'pairs')?.seat;
+      if (area === undefined) return toast('Çift indirmek için çift açan biri olmalı', 'bad');
+      this.act({ type: 'layMeld', meld: m, areaSeat: area });
+    } else this.act({ type: 'layMeld', meld: m });
+    this.rack.clearSelection();
+  }
+
+  /** Tiles that could be laid now (işlek in hand) get a soft hint. */
+  private hints(): Set<number> {
+    const out = new Set<number>();
+    if (!this.myTurn() || this.h.phase !== 'act' || this.iAmOpened() === 'none' || !this.priv) return out;
+    const ctx = this.ctx();
+    for (const t of this.priv.rack) if (!isOkeyTile(t, ctx.okey) && extendTargets(this.h, t, ctx.k3).length) out.add(t.id);
+    return out;
+  }
+
+  // ---------- render ----------
+  update(st: State) {
+    const prev = this.st;
+    this.st = st;
+    const h = st.view!.hand!;
+    if (st.priv) {
+      this.rack.hintIds = new Set();
+      this.rack.sync(st.priv.rack, `${st.room.code}:${h.handNumber}:${h.gosterge.id}:${h.dealerSeat}`, h.okey);
+    }
+    this.sounds(prev, st);
+    this.logToasts();
+    this.render();
+  }
+
+  private sounds(prev: State | null, st: State) {
+    const h = st.view!.hand!;
+    const key = `${h.handNumber}:${h.turnIndex}`;
+    if (key !== this.lastTurnKey) {
+      if (this.lastTurnKey && prev?.view?.hand) sfx.tile();
+      this.lastTurnKey = key;
+      if (h.turnSeat === st.seat && h.phase !== 'finished') { sfx.turn(); vibrate(30); }
+    }
+    const ph = prev?.view?.hand;
+    if (ph && ph.handNumber === h.handNumber) {
+      if (h.melds.length > ph.melds.length) sfx.open();
+      else if (h.deckCount < ph.deckCount) sfx.draw();
+    }
+    if (h.phase === 'finished' && ph && ph.phase !== 'finished') { if (h.result?.finisherSeat === st.seat) sfx.win(); else sfx.tile(); }
+  }
+
+  private logToasts() {
+    const log = this.v.log;
+    const fresh = log.filter((e) => e.t > this.lastLogT);
+    if (this.lastLogT === 0) { this.lastLogT = log.length ? log[log.length - 1].t : 1; return; }
+    for (const e of fresh) {
+      const f = LOG_TEXT[e.key];
+      if (!f || e.seat === null) continue;
+      const who = e.seat === this.me ? 'Sen' : this.name(e.seat);
+      const bad = e.key.startsWith('penalty');
+      toast(`${who}: ${f(e.params ?? {})}`, bad ? 'bad' : 'info');
+      if (bad && e.seat === this.me) sfx.bad();
+    }
+    if (log.length) this.lastLogT = Math.max(this.lastLogT, log[log.length - 1].t);
+  }
+
+  private render() {
+    const st = this.st!;
+    const h = this.h;
+    this.timerEls = [];
+    this.rack.hintIds = this.hints();
+    this.rack.render();
+
+    const top = this.opponent(this.seatAt(2), 'top');
+    const left = this.opponent(this.seatAt(3), 'left');
+    const right = this.opponent(this.seatAt(1), 'right');
+
+    const center = el('div', { class: 'center' },
+      this.meldsEl(),
+      el('div', { class: 'deckbox' },
+        el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge, { small: true }), el('span', { class: 'lbl' }, 'gösterge')),
+        el('button', { class: `deck${this.myTurn() && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck() },
+          tileEl(null, { small: true, back: true }), el('span', { class: 'cnt' }, String(h.deckCount))),
+      ),
+    );
+
+    const leftSeat = this.seatAt(3);
+    const leftPile = h.discards[leftSeat];
+    const leftTop = leftPile[leftPile.length - 1];
+    const canSide = this.myTurn() && h.phase === 'draw' && leftTop && leftTop.turnIndex === h.turnIndex - 1 && !leftTop.penalized;
+    const sidePile = el('button', { class: `pile side${canSide ? ' can' : ''}`, onclick: () => canSide && this.act({ type: 'takeSide' }), title: 'Yandan al' },
+      leftTop ? tileEl(leftTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
+      el('span', { class: 'lbl' }, canSide ? 'yandan al' : ''));
+    if (leftTop?.penalized) sidePile.classList.add('penal');
+
+    const myPile = h.discards[this.me];
+    const myTop = myPile[myPile.length - 1];
+    const discardZone = el('div', { id: 'mydiscard', class: `pile mine${this.myTurn() && h.phase === 'act' ? ' can' : ''}` },
+      myTop ? tileEl(myTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
+      el('span', { class: 'lbl' }, this.myTurn() && h.phase === 'act' ? 'buraya at' : ''));
+
+    const bar = el('div', { class: 'actionbar' });
+    this.actionsInto(bar);
+
+    const meInfo = this.myInfo();
+
+    const layout = el('div', { class: `layout${this.myTurn() ? ' myturn' : ''}` },
+      el('div', { class: 'row-top' }, el('div', { class: 'topbtns' },
+        el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, '☰'),
+        el('button', { class: 'icon', title: 'Sohbet', onclick: () => { this.chatOpen = !this.chatOpen; this.render(); } }, '💬'),
+      ), top, el('div', { class: 'handinfo' }, `El ${h.handNumber}/${this.v.settings.hands}`, el('br'), this.okeyText())),
+      el('div', { class: 'row-mid' }, left, center, right),
+      el('div', { class: 'row-bar' }, sidePile, meInfo, bar, discardZone),
+      this.rack.root,
+    );
+    const kids: Node[] = [layout];
+    if (!this.portraitOk) kids.push(el('div', { class: 'rotate' }, el('div', { class: 'phone' }), el('b', {}, 'Telefonu yan çevir'), el('span', { class: 'dim' }, 'Istaka yan ekranda rahat sığıyor.'), el('button', { class: 'btn ghost', onclick: () => { this.portraitOk = true; this.render(); } }, 'Böyle devam et')));
+    if (this.chatOpen) kids.push(this.chatPanel());
+    if (h.phase === 'finished' && h.result) kids.push(this.resultOverlay());
+    this.root.replaceChildren(...kids);
+    this.chatBubbles();
+    this.tick(true);
+  }
+
+  private okeyText() {
+    const o = this.h.okey;
+    return el('span', { class: 'okeyinfo' }, 'okey ', el('b', { class: 'c-' + o.color }, String(o.number)));
+  }
+
+  private drawDeck() {
+    if (!this.myTurn()) return toast('Sıra sende değil', 'bad');
+    if (this.h.phase !== 'draw') return toast('Zaten taş çektin', 'bad');
+    this.act({ type: 'draw' });
+  }
+
+  private seatBadge(seat: number): HTMLElement | null {
+    const p = this.h.players[seat];
+    if (p.opened === 'series') return el('span', { class: 'badge open' }, `seri ${this.fmt(p.openingValue)}`);
+    if (p.opened === 'pairs') return el('span', { class: 'badge pairs' }, `${p.openingValue} çift`);
+    if (p.declaredPairs) return el('span', { class: 'badge pairs' }, 'çifte gidiyor');
+    return null;
+  }
+
+  private penaltyEl(seat: number): HTMLElement | null {
+    const p = this.h.players[seat].inGamePoints;
+    if (!p) return null;
+    return el('span', { class: `pen${p > 0 ? ' bad' : ' good'}`, title: 'Bu eldeki ceza/bonus' }, `${p > 0 ? '+' : ''}${p}`);
+  }
+
+  private opponent(seat: number, pos: 'top' | 'left' | 'right'): HTMLElement {
+    const sv = this.st!.room.seats[seat];
+    const p = this.h.players[seat];
+    const turn = this.h.turnSeat === seat && this.h.phase !== 'finished';
+    const pile = this.h.discards[seat];
+    const topTile = pile[pile.length - 1];
+    const avatar = el('div', { class: `avatar${turn ? ' turn' : ''}` }, el('span', {}, (sv?.name ?? '?').replace(/^Bot /, '').slice(0, 1).toUpperCase()));
+    if (turn) { const ring = el('div', { class: 'ring' }); avatar.append(ring); this.timerEls.push({ el: ring, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: false }); }
+    const info = el('div', { class: 'oinfo' },
+      el('div', { class: 'oname' }, sv?.name ?? '—', sv?.bot ? el('span', { class: 'tag' }, 'bot') : null, sv?.away ? el('span', { class: 'tag warn' }, 'bot oynuyor') : null),
+      el('div', { class: 'ometa' }, el('span', { class: 'tc' }, `${p.tileCount} taş`), el('span', { class: 'pts' }, `${this.fmt(this.v.totals[seat])} puan`), this.penaltyEl(seat), this.seatBadge(seat)),
+    );
+    // each player's discard pile lies to their right (next player's left)
+    const pileEl = el('div', { class: `opile${topTile?.penalized ? ' penal' : ''}` }, topTile ? tileEl(topTile.tile, { okey: this.h.okey, small: true }) : el('div', { class: 'tile sm empty' }));
+    const box = el('div', { class: `opp ${pos}`, 'data-seat': String(seat) }, avatar, info, pos === 'left' ? null : pileEl);
+    return box;
+  }
+
+  private myInfo(): HTMLElement {
+    const p = this.h.players[this.me];
+    const turn = this.myTurn();
+    const box = el('div', { class: `meinfo${turn ? ' turn' : ''}`, 'data-seat': String(this.me) },
+      el('div', { class: 'mename' }, 'Sen', this.seatBadge(this.me)),
+      el('div', { class: 'ometa' }, el('span', { class: 'pts' }, `${this.fmt(this.v.totals[this.me])} puan`), this.penaltyEl(this.me)),
+    );
+    if (turn) {
+      const bar = el('div', { class: 'tbar' }, el('i'));
+      box.append(bar);
+      this.timerEls.push({ el: bar, deadline: this.h.turnDeadline, total: this.v.settings.turnSeconds * 1000, mine: true });
+    }
+    void p;
+    return box;
+  }
+
+  private meldsEl(): HTMLElement {
+    const box = el('div', { class: 'melds' });
+    const h = this.h;
+    if (!h.melds.length) box.append(el('div', { class: 'empty-melds' }, 'Henüz açan yok'));
+    // group by area seat, my area first
+    const order = [0, 1, 2, 3].map((r) => this.seatAt(r));
+    for (const seat of order) {
+      const ms = h.melds.filter((m) => m.areaSeat === seat);
+      if (!ms.length) continue;
+      const area = el('div', { class: 'area' }, el('span', { class: 'aname' }, seat === this.me ? 'Sen' : this.name(seat)));
+      for (const m of ms) {
+        const me = el('div', { class: `meld k-${m.kind}`, 'data-meld': m.id, onclick: (ev: MouseEvent) => this.tapMeld(m, null, ev) });
+        m.tiles.forEach((mt, i) => {
+          const t = tileEl(mt.tile, { okey: h.okey, joker: mt.joker, small: true });
+          if (mt.joker) {
+            t.dataset.mi = String(i);
+            t.addEventListener('click', (ev) => { ev.stopPropagation(); this.tapMeld(m, i, ev as MouseEvent); });
+          }
+          me.append(t);
+        });
+        area.append(me);
+      }
+      box.append(area);
+    }
+    return box;
+  }
+
+  // ---------- action bar ----------
+  private renderActions() {
+    const bar = this.root.querySelector('.actionbar') as HTMLElement | null;
+    if (bar) { bar.replaceChildren(); this.actionsInto(bar); }
+  }
+
+  private actionsInto(bar: HTMLElement) {
+    const h = this.h;
+    const ctx = this.ctx();
+    const btn = (label: string, fn: () => void, cls = '', disabled = false) =>
+      el('button', { class: `btn ${cls}`, onclick: fn, disabled }, label);
+    const mine = this.myTurn();
+    const opened = this.iAmOpened();
+    const sel = this.rack.selectedTiles();
+
+    const tools = el('div', { class: 'tools' },
+      btn('Seri diz', () => this.rack.arrangeSeries(ctx), 'ghost'),
+      btn('Çift diz', () => this.rack.arrangePairs(ctx), 'ghost'),
+      btn('Renk', () => this.rack.sortColor(), 'ghost'),
+    );
+    bar.append(tools);
+
+    const main = el('div', { class: 'main' });
+    let status = '';
+    if (h.phase === 'finished') status = 'El bitti';
+    else if (!mine) status = `${this.name(h.turnSeat)} oynuyor`;
+    else if (h.phase === 'draw') status = 'Desteden çek ya da yandan al';
+    else status = opened === 'none' ? 'Aç ya da bir taş at' : 'İndir, işle ya da taş at';
+
+    if (opened === 'none' && h.phase !== 'finished') {
+      const c = this.rackCount();
+      const thr = this.threshold();
+      main.append(el('span', { class: `count${c.total >= thr.series ? ' ok' : ''}` }, `Seri ${this.fmt(c.total)}`), el('span', { class: `count${c.pairs.length >= thr.pairs ? ' ok' : ''}` }, `Çift ${c.pairs.length}`));
+      if (mine && h.phase === 'act') {
+        if (!h.players[this.me].declaredPairs) main.append(btn('Seri aç', () => this.openSeries(), c.total >= thr.series ? 'primary' : '', false));
+        main.append(btn('Çift aç', () => this.openPairs(), c.pairs.length >= thr.pairs ? 'primary' : '', false));
+      }
+      if (mine && this.v.settings.rules.k5 && !h.players[this.me].declaredPairs) main.append(btn('Çifte git', () => this.act({ type: 'declarePairs' }), 'ghost'));
+    }
+    if (mine && h.phase === 'act') {
+      if (opened !== 'none' && sel.length >= 2) main.append(btn('İndir', () => this.laySelected(), 'primary'));
+      if (sel.length === 1) main.append(btn('At', () => this.discard(sel[0].id), 'warn'));
+      if (this.priv?.sideObligation && this.priv.sideTakenTileId !== null) main.append(btn('Geri koy', () => this.act({ type: 'returnSide' }), 'ghost'));
+    }
+    if (h.islekWindow && h.islekWindow.seat !== this.me && this.v.settings.rules.k9) main.append(btn('İŞLEK!', () => this.act({ type: 'pressIslek' }), 'danger'));
+    if (sel.length) main.append(btn('✕', () => this.rack.clearSelection(), 'ghost small'));
+    bar.append(el('div', { class: 'status' }, status), main);
+  }
+
+  // ---------- results ----------
+  private resultOverlay(): HTMLElement {
+    const v = this.v; const h = this.h; const r = h.result!;
+    const finisher = r.finisherSeat;
+    const title = finisher === null ? 'Deste bitti' : finisher === this.me ? 'Bitirdin! 🎉' : `${this.name(finisher)} bitirdi`;
+    const extra: string[] = [];
+    if (r.finish?.pairs) extra.push('çiftle');
+    if (r.finish?.okey) extra.push('okeyle');
+    if (r.finish?.elden) extra.push('elden');
+    const rows = r.seats.map((s) => el('tr', { class: s.seat === this.me ? 'me' : '' },
+      el('td', {}, s.seat === this.me ? 'Sen' : this.name(s.seat)),
+      el('td', { class: 'dim' }, REASON[s.reason] ?? s.reason),
+      el('td', { class: 'num' }, this.fmt(s.total)),
+      el('td', { class: 'num b' }, this.fmt(v.totals[s.seat])),
+    ));
+    const done = v.status === 'finished';
+    const winners = v.winner?.seats ?? [];
+    const card = el('div', { class: 'card result' },
+      el('h2', {}, done ? (winners.includes(this.me) ? 'Kazandın! 🏆' : `Kazanan: ${winners.map((s) => this.name(s)).join(', ')}`) : title),
+      done ? el('p', { class: 'dim' }, `${title} · ${v.settings.hands} el bitti`) : extra.length ? el('p', { class: 'dim' }, `${extra.join(', ')} bitiş · ×${r.multiplier}`) : null,
+      el('table', { class: 'scores' }, el('tr', {}, el('th', {}, ''), el('th', {}, ''), el('th', { class: 'num' }, 'Bu el'), el('th', { class: 'num' }, 'Toplam')), ...rows),
+      done
+        ? el('div', { class: 'row' },
+          this.st!.host ? el('button', { class: 'btn primary', onclick: () => this.d.again() }, 'Yeni oyun') : el('span', { class: 'dim' }, 'Oda sahibi yeni oyunu başlatabilir'),
+          el('button', { class: 'btn ghost', onclick: () => this.d.leave() }, 'Masadan kalk'))
+        : el('p', { class: 'dim next' }, 'Sonraki el başlıyor…'),
+    );
+    if (!done) this.timerEls.push({ el: card.querySelector('.next') as HTMLElement, deadline: v.nextHandAt ?? 0, total: 10000, mine: false });
+    return el('div', { class: 'overlay' }, card);
+  }
+
+  // ---------- chat ----------
+  private chatPanel(): HTMLElement {
+    const input = el('input', { class: 'chatin', maxlength: 80, placeholder: 'Mesaj yaz…' }) as HTMLInputElement;
+    const sendText = () => { if (input.value.trim()) { this.d.chat(input.value); input.value = ''; this.chatOpen = false; this.render(); } };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendText(); });
+    const lines = this.st!.room.chat.slice(-8).map((c) => el('div', { class: `cl${c.seat < 0 ? ' sys' : ''}` }, c.seat >= 0 ? el('b', {}, c.seat === this.me ? 'Sen' : c.name) : null, c.seat >= 0 ? ': ' : '', c.text));
+    return el('div', { class: 'chatpanel' },
+      el('div', { class: 'cllist' }, ...lines),
+      el('div', { class: 'quick' }, ...QUICK.map((q) => el('button', { class: 'q', onclick: () => { this.d.chat(q); this.chatOpen = false; this.render(); } }, q))),
+      el('div', { class: 'row' }, input, el('button', { class: 'btn primary', onclick: sendText }, 'Gönder'), el('button', { class: 'btn ghost', onclick: () => { this.chatOpen = false; this.render(); } }, '✕')),
+    );
+  }
+
+  private chatBubbles() {
+    const now = Date.now() + this.d.clockOffset();
+    const recent = this.st!.room.chat.filter((c) => c.seat >= 0 && now - c.t < 5000);
+    for (const c of recent) {
+      const target = this.root.querySelector(`[data-seat="${c.seat}"]`);
+      if (!target) continue;
+      target.querySelector('.bubble')?.remove();
+      target.append(el('div', { class: 'bubble' }, c.text));
+      if (c.t > this.lastChatT) { this.lastChatT = c.t; if (c.seat !== this.me) sfx.tick(); }
+    }
+  }
+
+  // ---------- timers ----------
+  private tick(force = false) {
+    if (!this.st?.view?.hand) return;
+    const now = Date.now() + this.d.clockOffset();
+    for (const t of this.timerEls) {
+      const left = Math.max(0, t.deadline - now);
+      if (t.el.classList.contains('ring')) t.el.style.setProperty('--p', String(Math.min(1, left / t.total)));
+      else if (t.el.classList.contains('tbar')) {
+        (t.el.firstElementChild as HTMLElement).style.width = `${Math.min(100, (left / t.total) * 100)}%`;
+        t.el.classList.toggle('low', left < 8000);
+        const sec = Math.ceil(left / 1000);
+        if (t.mine && sec <= 5 && sec > 0 && sec !== this.lastTick) { this.lastTick = sec; sfx.tick(); }
+      } else t.el.textContent = `Sonraki el ${Math.ceil(left / 1000)} sn içinde başlıyor…`;
+    }
+    void force;
+  }
+}
+
+export function roomTitle(r: RoomView) { return `Oda ${r.code}`; }
+export { tileText };

@@ -1,0 +1,19 @@
+{
+  "name": "okey",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "server", "web"],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/engine && tsc -p packages/bot && tsc -p server && tsc -p web",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web && npm run build -w server",
+    "sim": "tsx packages/bot/sim.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8",
+    "tsx": "^4.19.2"
+  }
+}

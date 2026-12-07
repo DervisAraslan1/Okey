@@ -1,0 +1,274 @@
+// The player's ıstaka: 2 rows of slots, free arrangement, drag & drop, selection.
+import { faceValue, identityOf, isOkeyTile, type MeldContext, type Tile, type TileIdentity } from '@okey/engine';
+import { bestPacking, pairsInfo } from '@okey/bot';
+import { el, tileEl, vibrate } from './util';
+
+export const COLS = 15;
+export const ROWS = 2;
+const N = COLS * ROWS;
+const COLOR_ORDER: Record<string, number> = { red: 0, yellow: 1, blue: 2, black: 3 };
+
+export interface DropTarget { kind: 'slot'; index: number }
+export interface RackHandlers {
+  onDiscard(id: number): void;
+  onMeld(id: number, meldId: string, side: 'front' | 'back', meldTileIndex: number | null): void;
+  onSelect(): void;
+}
+
+export class Rack {
+  readonly root = el('div', { class: 'rack' });
+  slots: (number | null)[] = new Array(N).fill(null);
+  tiles = new Map<number, Tile>();
+  selected = new Set<number>();
+  okey: TileIdentity | null = null;
+  hintIds = new Set<number>();
+  private key = '';
+  private dragging = false;
+  private pendingRender = false;
+
+  constructor(private h: RackHandlers) {}
+
+  /** Bring the arrangement in line with the server's rack. */
+  sync(rack: Tile[], key: string, okey: TileIdentity) {
+    this.okey = okey;
+    if (key !== this.key) {
+      this.key = key;
+      this.tiles = new Map(rack.map((t) => [t.id, t]));
+      this.selected.clear();
+      const saved = this.load();
+      if (saved) {
+        const seen = new Set<number>();
+        this.slots = saved.map((x) => (x !== null && this.tiles.has(x) && !seen.has(x) && seen.add(x) ? x : null));
+        for (const t of rack) if (!seen.has(t.id)) this.place(t.id);
+      } else this.sortColor();
+    } else {
+      const ids = new Set(rack.map((t) => t.id));
+      this.slots = this.slots.map((s) => (s !== null && ids.has(s) ? s : null));
+      for (const id of [...this.selected]) if (!ids.has(id)) this.selected.delete(id);
+      const placed = new Set(this.slots.filter((s): s is number => s !== null));
+      for (const t of rack) {
+        this.tiles.set(t.id, t);
+        if (!placed.has(t.id)) this.place(t.id);
+      }
+      for (const id of [...this.tiles.keys()]) if (!ids.has(id)) this.tiles.delete(id);
+    }
+    this.save();
+    this.render();
+  }
+
+  private place(id: number) {
+    let last = -1;
+    this.slots.forEach((s, i) => { if (s !== null) last = i; });
+    let i = this.slots.findIndex((s, k) => s === null && k > last);
+    if (i < 0) i = this.slots.findIndex((s) => s === null);
+    if (i >= 0) this.slots[i] = id;
+  }
+
+  private load(): (number | null)[] | null {
+    try { const v = JSON.parse(localStorage.getItem('okey.rack') ?? 'null'); return v && v.key === this.key && Array.isArray(v.slots) && v.slots.length === N ? v.slots : null; } catch { return null; }
+  }
+  private save() { localStorage.setItem('okey.rack', JSON.stringify({ key: this.key, slots: this.slots })); }
+
+  ordered(): Tile[] { return this.slots.filter((s): s is number => s !== null).map((id) => this.tiles.get(id)!); }
+
+  /** Contiguous tile groups, row by row (a gap or a row end splits). */
+  blocks(): Tile[][] {
+    const out: Tile[][] = [];
+    for (let r = 0; r < ROWS; r++) {
+      let cur: Tile[] = [];
+      for (let c = 0; c < COLS; c++) {
+        const id = this.slots[r * COLS + c];
+        if (id === null) { if (cur.length) out.push(cur); cur = []; }
+        else cur.push(this.tiles.get(id)!);
+      }
+      if (cur.length) out.push(cur);
+    }
+    return out;
+  }
+
+  selectedTiles(): Tile[] { return this.ordered().filter((t) => this.selected.has(t.id)); }
+
+  // ---------- auto arrange ----------
+  private layout(groups: Tile[][], rest: Tile[]) {
+    const rows: (number | null)[][] = Array.from({ length: ROWS }, () => []);
+    const loose: Tile[] = [];
+    // keep every group whole on one row, with a gap between groups
+    for (const g of groups) {
+      const r = rows.findIndex((row) => row.length + (row.length ? 1 : 0) + g.length <= COLS);
+      if (r < 0) { loose.push(...g); continue; }
+      if (rows[r].length) rows[r].push(null);
+      rows[r].push(...g.map((t) => t.id));
+    }
+    const left = [...loose, ...rest];
+    for (const row of rows) {
+      if (!left.length) break;
+      if (row.length && row.length < COLS - 1) row.push(null);
+      while (left.length && row.length < COLS) row.push(left.shift()!.id);
+    }
+    const slots: (number | null)[] = new Array(N).fill(null);
+    rows.forEach((row, r) => row.forEach((id, c) => { slots[r * COLS + c] = id; }));
+    for (const t of left) { const i = slots.findIndex((x) => x === null); if (i >= 0) slots[i] = t.id; }
+    this.slots = slots;
+    this.selected.clear();
+    this.save();
+    this.render();
+    this.h.onSelect();
+  }
+
+  private sortKey = (t: Tile) => {
+    if (this.okey && isOkeyTile(t, this.okey)) return 1000;
+    const id = this.okey ? identityOf(t, this.okey) : { color: t.color === 'fake' ? 'black' : t.color, number: t.number };
+    return COLOR_ORDER[id.color] * 20 + id.number;
+  };
+
+  sortColor() {
+    const ts = [...this.tiles.values()].sort((a, b) => this.sortKey(a) - this.sortKey(b));
+    const groups: Tile[][] = [];
+    for (const t of ts) {
+      const g = groups[groups.length - 1];
+      const k = Math.floor(this.sortKey(t) / 20);
+      if (g && Math.floor(this.sortKey(g[0]) / 20) === k) g.push(t); else groups.push([t]);
+    }
+    // pack colour groups into rows without gaps inside a colour when possible
+    this.layout(groups, []);
+  }
+
+  arrangeSeries(ctx: MeldContext) {
+    const all = [...this.tiles.values()];
+    const pk = bestPacking(all, ctx);
+    const groups = pk.groups.map((g) => g.tiles.map((x) => x.tile));
+    const rest = pk.leftover.sort((a, b) => this.sortKey(a) - this.sortKey(b));
+    this.layout(groups, rest);
+  }
+
+  arrangePairs(ctx: MeldContext) {
+    const all = [...this.tiles.values()];
+    const pi = pairsInfo(all, ctx);
+    const groups = pi.pairs.map((p) => p.tiles.map((x) => x.tile));
+    const rest = [...pi.singles, ...pi.wild].sort((a, b) => this.sortKey(a) - this.sortKey(b));
+    this.layout(groups, rest);
+  }
+
+  // ---------- render ----------
+  render() {
+    if (this.dragging) { this.pendingRender = true; return; }
+    this.root.replaceChildren();
+    for (let i = 0; i < N; i++) {
+      const slot = el('div', { class: 'slot' });
+      slot.dataset.i = String(i);
+      const id = this.slots[i];
+      if (id !== null) {
+        const t = this.tiles.get(id)!;
+        const te = tileEl(t, { okey: this.okey ?? undefined, selected: this.selected.has(id), hint: this.hintIds.has(id) });
+        te.addEventListener('pointerdown', (e) => this.down(e, id, te));
+        slot.append(te);
+      }
+      this.root.append(slot);
+    }
+  }
+
+  // ---------- drag & tap ----------
+  private down(e: PointerEvent, id: number, te: HTMLElement) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const sx = e.clientX; const sy = e.clientY;
+    let ghost: HTMLElement | null = null;
+    let lastOver: Element | null = null;
+    const rect = te.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 7) {
+        this.dragging = true;
+        ghost = te.cloneNode(true) as HTMLElement;
+        ghost.classList.add('drag-ghost');
+        ghost.style.width = rect.width + 'px';
+        ghost.style.height = rect.height + 'px';
+        document.body.append(ghost);
+        te.classList.add('lifted');
+        vibrate(8);
+      }
+      if (ghost) {
+        ghost.style.transform = `translate(${ev.clientX - rect.width / 2}px, ${ev.clientY - rect.height * 0.75}px)`;
+        const over = this.targetAt(ev.clientX, ev.clientY);
+        if (over !== lastOver) { lastOver?.classList.remove('over'); over?.classList.add('over'); lastOver = over; }
+      }
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      lastOver?.classList.remove('over');
+      if (!ghost) { this.toggle(id); return; }
+      ghost.remove();
+      te.classList.remove('lifted');
+      this.dragging = false;
+      this.drop(id, ev.clientX, ev.clientY);
+      this.pendingRender = false;
+      this.render();
+      this.h.onSelect();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  private targetAt(x: number, y: number): Element | null {
+    const e = document.elementFromPoint(x, y);
+    if (!e) return null;
+    return e.closest('.slot, #mydiscard, .meld');
+  }
+
+  private drop(id: number, x: number, y: number) {
+    const e = document.elementFromPoint(x, y);
+    if (!e) return;
+    const slot = e.closest('.slot') as HTMLElement | null;
+    if (slot && this.root.contains(slot)) {
+      const to = Number(slot.dataset.i);
+      const from = this.slots.indexOf(id);
+      if (from === to) return;
+      const other = this.slots[to];
+      if (other === null) { this.slots[from] = null; this.slots[to] = id; }
+      else if (!this.shiftInto(from, to)) { this.slots[from] = other; this.slots[to] = id; }
+      this.save();
+      return;
+    }
+    if (e.closest('#mydiscard')) { this.h.onDiscard(id); return; }
+    const meld = e.closest('.meld') as HTMLElement | null;
+    if (meld) {
+      const r = meld.getBoundingClientRect();
+      const side = x < r.left + r.width / 2 ? 'front' : 'back';
+      const mt = e.closest('[data-mi]') as HTMLElement | null;
+      this.h.onMeld(id, meld.dataset.meld!, side, mt ? Number(mt.dataset.mi) : null);
+    }
+  }
+
+  /** Insert by shifting neighbours toward the nearest gap in the same row. */
+  private shiftInto(from: number, to: number): boolean {
+    const row = Math.floor(to / COLS);
+    const start = row * COLS; const end = start + COLS - 1;
+    const s = this.slots.slice();
+    s[from] = null;
+    let gap = -1;
+    for (let d = 1; d < COLS; d++) {
+      if (to + d <= end && s[to + d] === null) { gap = to + d; break; }
+      if (to - d >= start && s[to - d] === null) { gap = to - d; break; }
+    }
+    if (gap < 0) return false;
+    if (gap > to) for (let i = gap; i > to; i--) s[i] = s[i - 1];
+    else for (let i = gap; i < to; i++) s[i] = s[i + 1];
+    s[to] = this.slots[from];
+    this.slots = s;
+    return true;
+  }
+
+  toggle(id: number) {
+    if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id);
+    vibrate(5);
+    this.render();
+    this.h.onSelect();
+  }
+
+  clearSelection() { this.selected.clear(); this.render(); }
+
+  /** Sum of the rack's face values (for the "elde kalan" hint). */
+  value(okey: TileIdentity): number { return this.ordered().reduce((s, t) => s + (isOkeyTile(t, okey) ? 101 : faceValue(t, okey)), 0); }
+}
