@@ -1,6 +1,6 @@
 // Game table screen: opponents, melds, discards, deck, actions, hand/match results.
 import {
-  buildSlots, canReplaceJoker, identityOf, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
+  buildSlots, canReplaceJoker, identityOf, runInfo, setInfo, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
   type Action, type Meld, type MeldContext, type MeldInput, type PrivateHandView, type PublicHand, type PublicMatchView, type Tile,
 } from '@okey/engine';
 import type { RoomView, ServerMsg } from '@okey/shared';
@@ -65,12 +65,17 @@ export class Table {
     this.rack = new Rack({
       onDiscard: (id) => this.discard(id),
       onMeld: (id, meldId, side, mi) => this.dropOnMeld(id, meldId, side, mi),
-      onSelect: () => this.renderActions(),
+      onSelect: () => { this.renderActions(); this.markTargets(); },
+      onBoard: (id) => this.autoIslek(id),
+      onDouble: (id) => this.autoIslek(id),
+      isMeld: (tiles) => this.build(tiles, true) !== null,
     });
     this.tickHandle = window.setInterval(() => this.tick(), 250);
+    window.addEventListener('resize', this.onResize);
   }
 
-  destroy() { clearInterval(this.tickHandle); }
+  private onResize = () => { if (this.st?.view?.hand) this.layoutBoard(); };
+  destroy() { clearInterval(this.tickHandle); window.removeEventListener('resize', this.onResize); }
 
   // ---------- helpers ----------
   private get v(): PublicMatchView { return this.st!.view!; }
@@ -160,6 +165,46 @@ export class Table {
       if (joker && tryExtend(meld, t, true, end, ctx)) { this.act({ type: 'extend', meldId, tileId: id, end, joker: true }); return; }
     }
     toast('Bu taş buraya işlenmez', 'bad'); sfx.bad();
+  }
+
+  /** Where a rack tile could go on the table right now. */
+  private targetsFor(t: Tile): { meldId: string; end: 'front' | 'back'; joker: boolean }[] {
+    const ctx = this.ctx();
+    const out = extendTargets(this.h, t, ctx.k3).map((x) => ({ ...x, joker: false }));
+    if (!out.length && isOkeyTile(t, ctx.okey)) {
+      for (const m of this.h.melds) {
+        if (m.kind === 'pair') continue;
+        if (tryExtend(m, t, true, 'back', ctx)) out.push({ meldId: m.id, end: 'back', joker: true });
+        else if (m.kind === 'run' && tryExtend(m, t, true, 'front', ctx)) out.push({ meldId: m.id, end: 'front', joker: true });
+      }
+    }
+    return out;
+  }
+
+  /** Auto işleme: the tile goes to the meld it fits; an okey on the table it can replace is taken. */
+  private autoIslek(id: number) {
+    if (!this.myTurn() || this.h.phase !== 'act') return toast('Şimdi olmaz', 'bad');
+    if (this.iAmOpened() === 'none') return toast('İşlemek için önce açman lazım', 'bad');
+    const t = this.rack.tiles.get(id);
+    if (!t) return;
+    const ctx = this.ctx();
+    for (const m of this.h.melds) m.tiles.forEach((mt, i) => {
+      if (mt.joker && !isOkeyTile(t, ctx.okey) && canReplaceJoker(m, i, t, ctx)) { this.act({ type: 'stealOkey', meldId: m.id, index: i, tileId: id }); id = -1; }
+    });
+    if (id < 0) return;
+    const tg = this.targetsFor(t);
+    if (!tg.length) { toast('Bu taş masada hiçbir pere işlenmiyor', 'bad'); sfx.bad(); return; }
+    const okeyMany = tg[0].joker && new Set(tg.map((x) => x.meldId)).size > 1;
+    if (okeyMany) { toast('Okey birden çok pere gider: istediğin perin üstüne bırak', 'info', 3200); return; }
+    const x = tg[0];
+    this.act({ type: 'extend', meldId: x.meldId, tileId: id, end: x.end, ...(x.joker ? { joker: true } : {}) });
+  }
+
+  /** One tile selected: the melds it can go to glow. */
+  private markTargets() {
+    const sel = this.rack.selectedTiles();
+    const ids = sel.length === 1 && this.myTurn() && this.h.phase === 'act' && this.iAmOpened() !== 'none' ? new Set(this.targetsFor(sel[0]).map((x) => x.meldId)) : new Set<string>();
+    this.root.querySelectorAll<HTMLElement>('.grid13 .meld').forEach((m) => m.classList.toggle('target', ids.has(m.dataset.meld!)));
   }
 
   private tapMeld(meld: Meld, mi: number | null, ev: MouseEvent) {
@@ -319,6 +364,8 @@ export class Table {
     if (this.pilesOpen) kids.push(this.pilesOverlay());
     if (h.phase === 'finished' && h.result) kids.push(this.resultOverlay());
     this.root.replaceChildren(...kids);
+    this.layoutBoard();
+    this.markTargets();
     this.chatBubbles();
     this.tick(true);
   }
@@ -407,22 +454,66 @@ export class Table {
     return box;
   }
 
-  /** The board: runs and sets on the left, pairs in their own column on the right (like a real 101 cloth). */
+  /** The board shell; layoutBoard() fills it once its size is known (so nothing ever scrolls). */
   private meldsEl(): HTMLElement {
-    const h = this.h;
-    const order = [0, 1, 2, 3].map((r) => this.seatAt(r));
-    const series = el('div', { class: 'series' });
-    const pairs = el('div', { class: 'pairs' });
-    for (const seat of order) {
-      const ms = h.melds.filter((m) => m.areaSeat === seat);
-      const sm = ms.filter((m) => m.kind !== 'pair');
-      const pm = ms.filter((m) => m.kind === 'pair');
-      const tag = () => el('span', { class: 'aname' }, seat === this.me ? 'Sen' : this.short(seat));
-      if (sm.length) series.append(el('div', { class: 'area' }, tag(), ...sm.map((m) => this.meldEl(m))));
-      if (pm.length) pairs.append(el('div', { class: 'area' }, tag(), ...pm.map((m) => this.meldEl(m))));
+    return el('div', { class: 'board' }, el('div', { class: 'series' }), el('div', { class: 'pairs' }));
+  }
+
+  /** Runs and sets go one per row, at their own number's column on a 1..13 grid (9-10-11 at 9..11,
+   * a set of 7s at 7, a set of 13s flush right), in the order they were laid. When the rows run out
+   * the next 13-wide block starts beside it. Pairs stack in their own panel on the right. Tile size is
+   * the largest that fits everything with no scrolling. */
+  private layoutBoard() {
+    const board = this.root.querySelector('.board') as HTMLElement | null;
+    if (!board || !this.st?.view?.hand) return;
+    const series = board.querySelector('.series') as HTMLElement;
+    const pairsEl = board.querySelector('.pairs') as HTMLElement;
+    const h = this.h; const ctx = this.ctx();
+    const melds = h.melds.filter((m) => m.kind !== 'pair');
+    const pairs = h.melds.filter((m) => m.kind === 'pair');
+    const W = board.clientWidth - 12; const H = board.clientHeight - 10;
+    const g = 2; const zg = 10; const ratio = 1.36;
+    const cap = Math.min(parseFloat(getComputedStyle(board).getPropertyValue('--tw')) * 0.8 || 40, 44);
+    let pick = { cw: 8, rows: Math.max(1, melds.length, pairs.length), z: 1, pcols: pairs.length ? 1 : 0 };
+    for (let cw = cap; cw >= 8; cw -= 0.5) {
+      const ch = cw * ratio;
+      const rows = Math.floor((H + g) / (ch + g));
+      if (rows < 1) continue;
+      const pcols = Math.ceil(pairs.length / rows);
+      const pw = pcols ? pcols * (2 * cw + g + 6) + 10 : 0;
+      const z = Math.max(1, Math.ceil(melds.length / rows));
+      const need = z * (13 * cw + 12 * g) + (z - 1) * zg;
+      if (need <= W - pw) { pick = { cw, rows, z, pcols }; break; }
     }
-    if (!h.melds.length) series.append(el('div', { class: 'empty-melds' }, '101'));
-    return el('div', { class: `board${pairs.childElementCount ? ' haspairs' : ''}` }, series, pairs);
+    const { cw, rows, z } = pick;
+    board.style.setProperty('--cw', cw + 'px');
+    board.style.setProperty('--ch', cw * ratio + 'px');
+    board.style.setProperty('--cg', g + 'px');
+    board.style.setProperty('--rows', String(rows));
+    const col = (m: Meld) => {
+      const sl = m.tiles.map((mt) => slotOf(mt, ctx));
+      if (m.kind === 'run') return runInfo(sl)?.start ?? 1;
+      const n = setInfo(sl)?.number ?? 1;
+      return Math.min(n, 14 - m.tiles.length);
+    };
+    const zones = Array.from({ length: z }, () => el('div', { class: 'grid13' }));
+    melds.forEach((m, i) => {
+      const e = this.meldEl(m);
+      e.style.gridColumn = `${col(m)} / span ${m.tiles.length}`;
+      e.style.gridRow = String((i % rows) + 1);
+      e.title = `${m.ownerSeat === this.me ? 'Senin' : this.short(m.ownerSeat) + "'in"} ${m.kind === 'run' ? 'serisi' : 'peri'}`;
+      if (m.ownerSeat === this.me) e.classList.add('mine');
+      zones[Math.floor(i / rows)].append(e);
+    });
+    series.replaceChildren(...zones);
+    pairsEl.replaceChildren(...pairs.map((m) => {
+      const e = this.meldEl(m);
+      e.title = `${m.areaSeat === this.me ? 'Senin' : this.short(m.areaSeat) + "'in"} çifti`;
+      if (m.areaSeat === this.me) e.classList.add('mine');
+      return e;
+    }));
+    board.classList.toggle('haspairs', pairs.length > 0);
+    board.classList.toggle('empty', melds.length + pairs.length === 0);
   }
 
   // ---------- action bar ----------

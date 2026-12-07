@@ -13,6 +13,12 @@ export interface RackHandlers {
   onDiscard(id: number): void;
   onMeld(id: number, meldId: string, side: 'front' | 'back', meldTileIndex: number | null): void;
   onSelect(): void;
+  /** Dropped on the table outside any meld: lay it where it fits (auto işleme). */
+  onBoard(id: number): void;
+  /** Double tap on a rack tile. */
+  onDouble(id: number): void;
+  /** Is this run of rack tiles a valid meld (per/çift)? Used to drag a whole meld by its last tile. */
+  isMeld(tiles: Tile[]): boolean;
 }
 
 export class Rack {
@@ -250,6 +256,20 @@ export class Rack {
   }
 
   // ---------- drag & tap ----------
+  /** The contiguous block (same row) that ends with `id`, if it is a meld and `id` is its rightmost tile. */
+  private blockEndingAt(id: number): number[] | null {
+    const i = this.slots.indexOf(id);
+    if (i < 0) return null;
+    const c = i % COLS;
+    if (c < COLS - 1 && this.slots[i + 1] !== null) return null; // not the rightmost
+    const ids: number[] = [];
+    for (let k = i; k >= i - c && this.slots[k] !== null; k--) ids.unshift(this.slots[k]!);
+    if (ids.length < 2) return null;
+    return this.h.isMeld(ids.map((x) => this.tiles.get(x)!)) ? ids : null;
+  }
+
+  private lastTap = { id: -1, at: 0 };
+
   private down(e: PointerEvent, id: number, te: HTMLElement) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -257,19 +277,29 @@ export class Rack {
     let ghost: HTMLElement | null = null;
     let lastOver: Element | null = null;
     const rect = te.getBoundingClientRect();
+    const group = this.blockEndingAt(id);
+    const groupEls = group ? group.map((g) => this.root.querySelector(`.tile[data-id="${g}"]`) as HTMLElement) : [te];
+    const gw = group ? groupEls[groupEls.length - 1].getBoundingClientRect().right - groupEls[0].getBoundingClientRect().left : rect.width;
     const move = (ev: PointerEvent) => {
       if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 7) {
         this.dragging = true;
-        ghost = te.cloneNode(true) as HTMLElement;
-        ghost.classList.add('drag-ghost');
-        ghost.style.width = rect.width + 'px';
+        if (group) {
+          ghost = el('div', { class: 'drag-ghost group' });
+          for (const g of groupEls) { const c = g.cloneNode(true) as HTMLElement; c.style.width = rect.width + 'px'; c.style.height = rect.height + 'px'; ghost.append(c); }
+          ghost.style.width = gw + 'px';
+        } else {
+          ghost = te.cloneNode(true) as HTMLElement;
+          ghost.classList.add('drag-ghost');
+          ghost.style.width = rect.width + 'px';
+        }
         ghost.style.height = rect.height + 'px';
         document.body.append(ghost);
-        te.classList.add('lifted');
+        groupEls.forEach((g) => g.classList.add('lifted'));
         vibrate(8);
       }
       if (ghost) {
-        ghost.style.transform = `translate(${ev.clientX - rect.width / 2}px, ${ev.clientY - rect.height * 0.75}px)`;
+        // the finger holds the rightmost tile
+        ghost.style.transform = `translate(${ev.clientX - gw + rect.width / 2}px, ${ev.clientY - rect.height * 0.75}px)`;
         const over = this.targetAt(ev.clientX, ev.clientY);
         if (over !== lastOver) { lastOver?.classList.remove('over'); over?.classList.add('over'); lastOver = over; }
       }
@@ -279,11 +309,18 @@ export class Rack {
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
       lastOver?.classList.remove('over');
-      if (!ghost) { this.toggle(id); return; }
+      if (!ghost) {
+        const now = Date.now();
+        if (this.lastTap.id === id && now - this.lastTap.at < 320) { this.lastTap = { id: -1, at: 0 }; this.selected.delete(id); this.render(); this.h.onDouble(id); return; }
+        this.lastTap = { id, at: now };
+        this.toggle(id);
+        return;
+      }
       ghost.remove();
-      te.classList.remove('lifted');
+      groupEls.forEach((g) => g.classList.remove('lifted'));
       this.dragging = false;
-      this.drop(id, ev.clientX, ev.clientY);
+      if (group) this.dropGroup(group, ev.clientX, ev.clientY);
+      else this.drop(id, ev.clientX, ev.clientY);
       this.pendingRender = false;
       this.render();
       this.h.onSelect();
@@ -296,7 +333,23 @@ export class Rack {
   private targetAt(x: number, y: number): Element | null {
     const e = document.elementFromPoint(x, y);
     if (!e) return null;
-    return e.closest('.slot, #mydiscard, .meld');
+    return e.closest('.slot, #mydiscard, .meld, .board');
+  }
+
+  /** Move a whole meld: its rightmost tile lands on the slot under the finger. */
+  private dropGroup(ids: number[], x: number, y: number) {
+    const e = document.elementFromPoint(x, y);
+    const slot = e?.closest('.slot') as HTMLElement | null;
+    if (!slot || !this.root.contains(slot)) return;
+    const to = Number(slot.dataset.i);
+    const rowStart = Math.floor(to / COLS) * COLS;
+    const start = Math.max(rowStart, to - ids.length + 1);
+    if (start + ids.length > rowStart + COLS) return;
+    const s = this.slots.map((v) => (v !== null && ids.includes(v) ? null : v));
+    for (let k = 0; k < ids.length; k++) if (s[start + k] !== null) return; // no room there
+    ids.forEach((g, k) => { s[start + k] = g; });
+    this.slots = s;
+    this.save();
   }
 
   private drop(id: number, x: number, y: number) {
@@ -315,12 +368,15 @@ export class Rack {
     }
     if (e.closest('#mydiscard')) { this.h.onDiscard(id); return; }
     const meld = e.closest('.meld') as HTMLElement | null;
-    if (meld) {
+    if (meld && meld.closest('.grid13')) {
       const r = meld.getBoundingClientRect();
       const side = x < r.left + r.width / 2 ? 'front' : 'back';
       const mt = e.closest('[data-mi]') as HTMLElement | null;
       this.h.onMeld(id, meld.dataset.meld!, side, mt ? Number(mt.dataset.mi) : null);
+      return;
     }
+    // anywhere else on the table: the tile finds its meld by itself
+    if (e.closest('.board')) this.h.onBoard(id);
   }
 
   /** Insert by shifting neighbours toward the nearest gap in the same row. */
