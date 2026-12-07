@@ -7,16 +7,17 @@ import { isOkeyTile } from '@okey/engine';
 import type { ServerMsg } from '@okey/shared';
 
 const PORT = Number(process.argv[2] ?? 8799);
-const srv = spawn(process.execPath, ['--import', 'tsx', 'server/src/main.ts'], {
+const REMOTE = process.env.E2E_URL; // e.g. wss://okey.voidsoft.com.tr/ws -> test a deployed server
+const srv = REMOTE ? { kill() {}, stderr: { on() {} } } : spawn(process.execPath, ['--import', 'tsx', 'server/src/main.ts'], {
   env: { ...process.env, PORT: String(PORT), DATA_DIR: `server/test/.data-e2e-${Date.now()}` },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 srv.stderr.on('data', (d) => process.stderr.write('[srv] ' + d));
 const fail = (m: string) => { console.error('FAIL', m); srv.kill(); process.exit(1); };
-setTimeout(() => fail('timeout'), 280_000);
+setTimeout(() => fail('timeout'), REMOTE ? 900_000 : 280_000);
 
 function client(token: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  const ws = new WebSocket(REMOTE ?? `ws://127.0.0.1:${PORT}/ws`);
   const handlers: ((m: ServerMsg) => void)[] = [];
   ws.on('message', (d) => {
     const m = JSON.parse(String(d));
@@ -27,7 +28,7 @@ function client(token: string) {
   return { ws, on: (h: (m: ServerMsg) => void) => handlers.push(h), send: (o: object) => ws.send(JSON.stringify(o)), ready };
 }
 
-await new Promise((r) => setTimeout(r, 1500));
+if (!REMOTE) await new Promise((r) => setTimeout(r, 1500));
 const token = 'e2e-token-' + Math.random().toString(36).slice(2) + 'xxxxxxxx';
 let c = client(token);
 await c.ready;

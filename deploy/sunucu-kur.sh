@@ -40,8 +40,10 @@ if docker inspect okey >/dev/null 2>&1; then
   docker rm -f okey >/dev/null
 fi
 if [ -z "$port" ]; then
+  # durmuş konteynerlerin portları "docker ps"te görünmez; hepsinin ayarına bakılır
+  used=$(docker ps -aq | xargs -r docker inspect -f '{{range $k, $v := .HostConfig.PortBindings}}{{range $v}}{{.HostPort}} {{end}}{{end}}')
   for p in $(seq 20000 29999); do
-    if ! ss -ltn | grep -q ":$p " && ! docker ps -a --format '{{.Ports}}' | grep -q ":$p->"; then port=$p; break; fi
+    if ! ss -ltn | grep -q ":$p " && ! grep -qw "$p" <<<"$used"; then port=$p; break; fi
   done
 fi
 docker run -d --name okey --label voidpanel.managed=1 --restart unless-stopped \

@@ -52,10 +52,23 @@ const MIME: Record<string, string> = {
 };
 
 function serveStatic(req: IncomingMessage, res: ServerResponse) {
-  const url = new URL(req.url ?? '/', 'http://x');
-  if (url.pathname === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok'); return; }
-  let path = normalize(join(PUBLIC_DIR, decodeURIComponent(url.pathname)));
-  if (!path.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end(); return; }
+  try { serveFile(req, res); }
+  catch (e) {
+    // hostile or malformed URLs must never take the game server down
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+    if (!(e instanceof URIError)) console.warn('static error', req.url, e instanceof Error ? e.message : e);
+  }
+}
+
+function serveFile(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
+  const rawPath = (req.url ?? '/').split('?')[0].split('#')[0];
+  if (rawPath === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok'); return; }
+  const decoded = decodeURIComponent(rawPath);
+  if (decoded.includes('\0') || decoded.includes('..')) { res.writeHead(404); res.end(); return; }
+  let path = normalize(join(PUBLIC_DIR, decoded));
+  if (!path.startsWith(PUBLIC_DIR)) { res.writeHead(404); res.end(); return; }
   if (!existsSync(path) || statSync(path).isDirectory()) path = join(PUBLIC_DIR, 'index.html'); // SPA: /ABCDE links
   if (!existsSync(path)) { res.writeHead(404); res.end('web app not built'); return; }
   const ext = extname(path);
@@ -72,6 +85,7 @@ const cleanName = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, 
 wss.on('connection', (ws) => {
   const c: Conn = { ws, uid: null, name: 'Oyuncu', times: [] };
   conns.add(c);
+  ws.on('error', (e) => console.warn('ws error', e.message));
   let alive = true;
   ws.on('pong', () => { alive = true; });
   const hb = setInterval(() => { if (!alive) { ws.terminate(); return; } alive = false; ws.ping(); }, 20_000);
@@ -124,6 +138,11 @@ function handle(c: Conn, msg: ClientMsg) {
     default: throw new EngineError('BAD_MESSAGE');
   }
 }
+
+server.on('clientError', (_e, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { /* ignore */ } });
+wss.on('error', (e) => console.error('wss error', e));
+process.on('uncaughtException', (e) => console.error('uncaught', e));
+process.on('unhandledRejection', (e) => console.error('unhandled', e));
 
 server.listen(PORT, () => console.log(`okey server on :${PORT}, web from ${PUBLIC_DIR}`));
 
