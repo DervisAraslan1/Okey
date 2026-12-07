@@ -241,7 +241,7 @@ export class Rooms {
     let delay: number;
     let job: () => void;
     if (h.phase === 'finished') {
-      delay = Math.max(0, (m.nextHandAt ?? now) - now);
+      delay = Math.max(0, (m.nextHandAt ?? now) - now) + 60; // setTimeout may fire a few ms early -> TOO_EARLY
       job = () => this.safe(room, () => applyAction(m, { type: 'nextHand' }, { now: Date.now(), seat: null }));
     } else if (this.botControlled(room, h.turnSeat, now)) {
       delay = h.phase === 'draw' ? 900 + Math.random() * 700 : 650 + Math.random() * 450;
