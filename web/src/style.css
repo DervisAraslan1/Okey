@@ -138,10 +138,10 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
    [=================== rack (full width) ===================]
    Tile size comes from whichever runs out first: width (rack = 15.82 tiles) or height. */
 .table-screen {
-  --tw: min(62px, calc((100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 40px) / 18.9), calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .1));
+  --tw: min(62px, calc((100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 40px) / 18.3), calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .088));
   --th: calc(var(--tw) * 1.34); --sw: calc(var(--tw) * .62); --sh: calc(var(--sw) * 1.34);
-  --pw: calc(var(--tw) * .84); --ph: calc(var(--pw) * 1.34); --pc: calc(var(--pw) + 6px);
-  --mw: calc(var(--tw) * .58); --mh: calc(var(--mw) * 1.34); --bar: 40px;
+  --pw: calc(var(--tw) * .8); --ph: calc(var(--pw) * 1.34); --pc: calc(var(--pw) + 6px);
+  --mw: calc(var(--tw) * .52); --mh: calc(var(--mw) * 1.34); --bar: 40px;
   --glass: rgba(0, 0, 0, .26); --glass-line: rgba(255, 255, 255, .1); --soft: rgba(255, 255, 255, .66);
   height: 100%; position: relative; overflow: hidden;
   background: radial-gradient(120% 100% at 50% 35%, var(--felt) 0%, var(--felt2) 65%, var(--bg) 140%); }
@@ -203,7 +203,7 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
   background-image: linear-gradient(rgba(255,255,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.04) 1px, transparent 1px); background-size: 16px 16px; }
 .series, .pairs { overflow: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 5px 10px; padding: 6px 8px; min-height: 0; }
 .series { flex: 1; position: relative; }
-.pairs { display: none; flex: none; width: calc(var(--mw) * 4 + 44px); border-left: 1px solid rgba(255,255,255,.14); }
+.pairs { display: none; flex: none; width: min(40%, calc(var(--mw) * 6 + 64px)); border-left: 1px solid rgba(255,255,255,.14); }
 .board.haspairs .pairs { display: flex; }
 .empty-melds { position: absolute; inset: 0; display: grid; place-items: center; font-size: calc(var(--tw) * 1.6); font-weight: 900; letter-spacing: .04em; color: rgba(255,255,255,.05); pointer-events: none; }
 .area { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
@@ -250,7 +250,7 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .actionbar .btn.act small { font-size: .64rem; font-weight: 800; padding: 1px 6px; border-radius: 999px; background: rgba(0,0,0,.22); }
 .actionbar .btn:disabled { opacity: .5; }
 .sorts { display: flex; flex-direction: column; justify-content: center; gap: 6px; flex: none; }
-.sorts button { width: calc(var(--tw) * 1.5); min-width: 52px; height: calc(var(--th) * .8); min-height: 30px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass); color: var(--text); font-weight: 800; font-size: .66rem; cursor: pointer; line-height: 1.1; }
+.sorts button { width: calc(var(--tw) * 1.2); min-width: 46px; height: calc(var(--th) * .62); min-height: 26px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass); color: var(--text); font-weight: 800; font-size: .66rem; cursor: pointer; line-height: 1.1; }
 .sorts button:active { background: rgba(255,255,255,.2); transform: scale(.97); }
 .autobar { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 800; font-size: .76rem; white-space: nowrap; }
 .lbl { font-size: .56rem; font-weight: 700; color: var(--soft); }
@@ -359,3 +359,11 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .actionbar .count { font-size: .66rem; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: var(--glass); border: 1px solid var(--glass-line); color: var(--soft); white-space: nowrap; }
 .actionbar .count.ok { background: #2f9e5b; border-color: #2f9e5b; color: #fff; }
 .ioshint { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; max-width: 420px; text-align: center; }
+
+/* a freshly drawn tile: glows for a moment so you see where it went */
+.tile.fresh { box-shadow: 0 0 0 3px #ffd45e, 0 0 18px #ffd45e, 0 calc(var(--tw) * .06) 0 var(--tile-edge); z-index: 2; }
+/* hand ready to open */
+.actionbar .status.ready { color: #8dff9a !important; }
+.btn.pulse { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(1.06); box-shadow: 0 0 0 4px rgba(141,255,154,.35); } }
+.deck.can, .pile.side.can { touch-action: none; }

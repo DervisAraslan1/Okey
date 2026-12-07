@@ -24,6 +24,11 @@ export class Rack {
   hintIds = new Set<number>();
   private key = '';
   private dragging = false;
+  /** Slot the player dragged the deck/side tile onto, used when the drawn tile arrives. */
+  pendingSlot: number | null = null;
+  /** Where a drawn tile flies in from (deck or side pile), for the arrival animation. */
+  flyFrom: DOMRect | null = null;
+  private fresh = new Set<number>();
   private pendingRender = false;
 
   constructor(private h: RackHandlers) {}
@@ -48,7 +53,7 @@ export class Rack {
       const placed = new Set(this.slots.filter((s): s is number => s !== null));
       for (const t of rack) {
         this.tiles.set(t.id, t);
-        if (!placed.has(t.id)) this.place(t.id);
+        if (!placed.has(t.id)) { this.place(t.id); this.fresh.add(t.id); }
       }
       for (const id of [...this.tiles.keys()]) if (!ids.has(id)) this.tiles.delete(id);
     }
@@ -56,12 +61,15 @@ export class Rack {
     this.render();
   }
 
+  /** A new tile goes where the player dropped it, else into an empty slot that touches no other tile
+   * (so it never glues onto a meld and spoils the opening count), preferring the end of the bottom row. */
   private place(id: number) {
-    let last = -1;
-    this.slots.forEach((s, i) => { if (s !== null) last = i; });
-    let i = this.slots.findIndex((s, k) => s === null && k > last);
-    if (i < 0) i = this.slots.findIndex((s) => s === null);
-    if (i >= 0) this.slots[i] = id;
+    const free = (i: number) => i >= 0 && i < N && this.slots[i] === null;
+    if (this.pendingSlot !== null && free(this.pendingSlot)) { this.slots[this.pendingSlot] = id; this.pendingSlot = null; return; }
+    this.pendingSlot = null;
+    const alone = (i: number) => free(i) && (i % COLS === 0 || this.slots[i - 1] === null) && (i % COLS === COLS - 1 || this.slots[i + 1] === null);
+    for (let i = N - 1; i >= 0; i--) if (alone(i)) { this.slots[i] = id; return; }
+    for (let i = N - 1; i >= 0; i--) if (free(i)) { this.slots[i] = id; return; }
   }
 
   private load(): (number | null)[] | null {
@@ -100,9 +108,10 @@ export class Rack {
       rows[r].push(...g.map((t) => t.id));
     }
     const left = [...loose, ...rest];
+    // leftovers never touch a meld: a gap first, and only on a row with room for it
     for (const row of rows) {
       if (!left.length) break;
-      if (row.length && row.length < COLS - 1) row.push(null);
+      if (row.length) { if (row.length + 2 > COLS) continue; row.push(null); }
       while (left.length && row.length < COLS) row.push(left.shift()!.id);
     }
     const slots: (number | null)[] = new Array(N).fill(null);
@@ -173,10 +182,71 @@ export class Rack {
         const t = this.tiles.get(id)!;
         const te = tileEl(t, { okey: this.okey ?? undefined, selected: this.selected.has(id), hint: this.hintIds.has(id) });
         te.addEventListener('pointerdown', (e) => this.down(e, id, te));
+        if (this.fresh.has(id)) te.classList.add('fresh');
         slot.append(te);
       }
       this.root.append(slot);
     }
+    if (this.fresh.size) {
+      const ids = [...this.fresh];
+      this.fresh.clear();
+      const from = this.flyFrom;
+      this.flyFrom = null;
+      requestAnimationFrame(() => {
+        for (const id of ids) {
+          const te = this.root.querySelector(`.tile[data-id="${id}"]`) as HTMLElement | null;
+          if (!te) continue;
+          if (from) {
+            const to = te.getBoundingClientRect();
+            const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+            const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+            te.animate([{ transform: `translate(${dx}px, ${dy}px) scale(.8)` }, { transform: 'translate(0,0) scale(1)' }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+          }
+          setTimeout(() => te.classList.remove('fresh'), 2600);
+        }
+      });
+    }
+  }
+
+  /** Drag a tile in from outside the rack (deck or side pile). Calls back with the slot it was dropped on,
+   * null for a plain tap, or undefined if dropped elsewhere. */
+  dragIn(e: PointerEvent, source: HTMLElement, done: (slot: number | null | undefined) => void) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const sx = e.clientX; const sy = e.clientY;
+    const rect = source.getBoundingClientRect();
+    let ghost: HTMLElement | null = null;
+    let lastOver: Element | null = null;
+    const move = (ev: PointerEvent) => {
+      if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 7) {
+        ghost = source.cloneNode(true) as HTMLElement;
+        ghost.classList.add('drag-ghost');
+        ghost.style.width = rect.width + 'px'; ghost.style.height = rect.height + 'px';
+        document.body.append(ghost);
+        vibrate(8);
+      }
+      if (ghost) {
+        ghost.style.transform = `translate(${ev.clientX - rect.width / 2}px, ${ev.clientY - rect.height * 0.75}px)`;
+        const t = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.slot') ?? null;
+        const over = t && this.root.contains(t) && !t.firstElementChild ? t : null;
+        if (over !== lastOver) { lastOver?.classList.remove('over'); over?.classList.add('over'); lastOver = over; }
+      }
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      lastOver?.classList.remove('over');
+      if (!ghost) { done(null); return; }
+      const g = ghost.getBoundingClientRect();
+      ghost.remove();
+      const t = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.slot') as HTMLElement | null;
+      if (t && this.root.contains(t)) { this.flyFrom = g; done(Number(t.dataset.i)); }
+      else done(undefined);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   }
 
   // ---------- drag & tap ----------

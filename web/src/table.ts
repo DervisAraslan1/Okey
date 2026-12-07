@@ -276,7 +276,7 @@ export class Table {
     const canDrop = this.myTurn() && h.phase === 'act';
     const tl = corner(this.seatAt(2), 'tl', { onclick: () => this.openPiles(), title: 'Atılan taşlar' }, null);
     const tr = corner(this.seatAt(1), 'tr', { onclick: () => this.openPiles(), title: 'Atılan taşlar' }, null);
-    const bl = corner(leftSeat, `bl side${canSide ? ' can' : ''}`, { onclick: () => (canSide ? this.act({ type: 'takeSide' }) : this.openPiles()), title: canSide ? 'Yandan al' : 'Atılan taşlar' }, canSide ? 'yandan al' : null);
+    const bl = corner(leftSeat, `bl side${canSide ? ' can' : ''}`, canSide ? { onpointerdown: (e: PointerEvent) => this.drawFrom(e, e.currentTarget as HTMLElement, { type: 'takeSide' }), title: 'Yandan al: dokun ya da ıstakana sürükle' } : { onclick: () => this.openPiles(), title: 'Atılan taşlar' }, canSide ? 'yandan al' : null);
     const br = corner(this.me, `br mine${canDrop ? ' can' : ''}`, { id: 'mydiscard', onclick: () => { if (!canDrop) this.openPiles(); }, title: 'Taş atma yeri' }, canDrop ? 'buraya at' : null);
 
     const bar = el('div', { class: 'actionbar' });
@@ -300,7 +300,7 @@ export class Table {
       this.meldsEl(),
       el('div', { class: 'stk' },
         el('div', { class: 'gosterge', title: 'Gösterge' }, tileEl(h.gosterge)),
-        el('button', { class: `deck${mine && h.phase === 'draw' ? ' can' : ''}`, onclick: () => this.drawDeck(), title: 'Desteden çek' },
+        el('button', { class: `deck${mine && h.phase === 'draw' ? ' can' : ''}`, ...(mine && h.phase === 'draw' ? { onpointerdown: (e: PointerEvent) => this.drawFrom(e, e.currentTarget as HTMLElement, { type: 'draw' }) } : { onclick: () => this.drawDeck() }), title: 'Desteden çek: dokun ya da ıstakana sürükle' },
           tileEl(null, { back: true }), el('span', { class: 'cnt' }, String(h.deckCount)))),
       tl, tr, bl, br,
       el('div', { class: 'g-bar' },
@@ -328,6 +328,17 @@ export class Table {
   private okeyText() {
     const o = this.h.okey;
     return el('span', { class: 'okeyinfo' }, 'okey ', el('b', { class: 'c-' + o.color }, String(o.number)));
+  }
+
+  /** Tap = draw and let the tile fly to a free slot; drag = draw into the slot it was dropped on. */
+  private drawFrom(e: PointerEvent, src: HTMLElement, action: Action) {
+    const tileBox = (src.querySelector('.tile') as HTMLElement | null) ?? src;
+    this.rack.dragIn(e, tileBox, (slot) => {
+      if (slot === undefined) return;
+      if (slot !== null) this.rack.pendingSlot = slot;
+      else this.rack.flyFrom = tileBox.getBoundingClientRect();
+      this.act(action);
+    });
   }
 
   private drawDeck() {
@@ -435,6 +446,13 @@ export class Table {
     else if (!mine) status = `${this.name(h.turnSeat)} oynuyor`;
     else if (h.phase === 'draw') status = 'Desteden çek ya da yandan al';
     else status = opened === 'none' ? 'Aç ya da bir taş at' : 'İndir, işle ya da taş at';
+    let canOpenNow = false;
+    if (opened === 'none' && h.phase !== 'finished') {
+      const c0 = this.rackCount(); const t0 = this.threshold();
+      canOpenNow = (c0.total >= t0.series && !h.players[this.me].declaredPairs) || c0.pairs.length >= t0.pairs;
+      if (canOpenNow && mine) status = h.phase === 'draw' ? 'Açabilirsin! Önce taş çek' : 'AÇABİLİRSİN! Aç düğmesine bas';
+      else if (canOpenNow) status = `${status} · elin açmaya hazır`;
+    }
 
     if (opened === 'none' && h.phase !== 'finished') {
       const c = this.rackCount();
@@ -443,8 +461,8 @@ export class Table {
       const sub = (main: string, n: string) => [el('span', {}, main), el('small', {}, n)];
       const declared = h.players[this.me].declaredPairs;
       if (mine && h.phase === 'act') {
-        if (!declared) main.append(el('button', { class: `btn act${sOk ? ' primary' : ''}`, onclick: () => this.openSeries() }, ...sub('Seri aç', `${this.fmt(c.total)}/${thr.series}`)));
-        main.append(el('button', { class: `btn act${pOk ? ' primary' : ''}`, onclick: () => this.openPairs() }, ...sub('Çift aç', `${c.pairs.length}/${thr.pairs}`)));
+        if (!declared) main.append(el('button', { class: `btn act${sOk ? ' primary pulse' : ''}`, onclick: () => this.openSeries() }, ...sub('Seri aç', `${this.fmt(c.total)}/${thr.series}`)));
+        main.append(el('button', { class: `btn act${pOk ? ' primary pulse' : ''}`, onclick: () => this.openPairs() }, ...sub('Çift aç', `${c.pairs.length}/${thr.pairs}`)));
       } else {
         if (!declared) main.append(el('span', { class: `count${sOk ? ' ok' : ''}` }, `Seri ${this.fmt(c.total)}`));
         main.append(el('span', { class: `count${pOk ? ' ok' : ''}` }, `Çift ${c.pairs.length}`));
@@ -458,7 +476,7 @@ export class Table {
     }
     if (h.islekWindow && h.islekWindow.seat !== this.me && this.v.settings.rules.k9) main.append(btn('İŞLEK!', () => this.act({ type: 'pressIslek' }), 'danger'));
     if (sel.length) main.append(btn('✕', () => this.rack.clearSelection(), 'ghost small'));
-    bar.append(el('div', { class: 'status' }, status), main);
+    bar.append(el('div', { class: `status${canOpenNow ? ' ready' : ''}` }, status), main);
   }
 
   // ---------- results ----------
