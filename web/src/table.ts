@@ -5,6 +5,7 @@ import {
 } from '@okey/engine';
 import type { RoomView, ServerMsg } from '@okey/shared';
 import { Rack } from './rack';
+import { planIslek } from './islek';
 import { ask, el, sfx, tileEl, tileText, toast, vibrate } from './util';
 
 type State = Extract<ServerMsg, { t: 'state' }>;
@@ -203,6 +204,20 @@ export class Table {
     if (okeyMany) { toast('Okey birden çok pere gider: istediğin perin üstüne bırak', 'info', 3200); return; }
     const x = tg[0];
     this.act({ type: 'extend', meldId: x.meldId, tileId: id, end: x.end, ...(x.joker ? { joker: true } : {}) });
+  }
+
+  private islekPlan(): Action[] {
+    if (!this.priv || !this.myTurn() || this.h.phase !== 'act' || this.iAmOpened() === 'none') return [];
+    return planIslek(this.h.melds, this.priv.rack, this.iAmOpened() === 'pairs', this.ctx());
+  }
+
+  /** "İşle": lay every işlek tile at once. The server takes them in order, each one on the table left by the last. */
+  private islemeAll() {
+    const plan = this.islekPlan();
+    if (!plan.length) return toast('İşlenecek taş yok', 'info');
+    for (const a of plan) this.act(a);
+    this.rack.clearSelection();
+    toast(`${plan.length} taş işlendi`, 'good');
   }
 
   /** One tile selected: the melds it can go to glow. */
@@ -576,6 +591,8 @@ export class Table {
     }
     if (mine && h.phase === 'act') {
       if (opened !== 'none' && sel.length >= 2) main.append(btn('İndir', () => this.laySelected(), 'primary'));
+      const plan = opened !== 'none' ? this.islekPlan() : [];
+      if (plan.length) main.append(btn(`İşle ${plan.length}`, () => this.islemeAll(), 'primary pulse'));
       if (sel.length === 1) main.append(btn('At', () => this.discard(sel[0].id), 'warn'));
       if (this.priv?.sideObligation && this.priv.sideTakenTileId !== null) main.append(btn('Geri koy', () => this.act({ type: 'returnSide' }), 'ghost'));
     }
