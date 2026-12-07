@@ -135,6 +135,7 @@ function handle(c: Conn, msg: ClientMsg) {
     case 'again': rooms.again(uid); break;
     case 'act': if (!msg.action || typeof msg.action !== 'object') throw new EngineError('BAD_MESSAGE'); rooms.act(uid, msg.action); break;
     case 'chat': rooms.chat(uid, String(msg.text ?? '')); break;
+    case 'auto': rooms.setAuto(uid, msg.on === true); break;
     default: throw new EngineError('BAD_MESSAGE');
   }
 }

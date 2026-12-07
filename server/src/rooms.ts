@@ -9,6 +9,7 @@ export interface Occupant {
   bot: boolean;
   connected: boolean;
   left: boolean;      // left mid-game: bot plays until they come back
+  auto?: boolean;     // player handed their seat to the bot ("bota devret")
   lastSeen: number;
 }
 
@@ -157,6 +158,7 @@ export class Rooms {
     if (room.match?.status === 'playing') throw new EngineError('ALREADY_STARTED');
     room.match = null;
     room.seats = room.seats.map((s) => (s && !s.bot && s.left ? null : s));
+    for (const s of room.seats) if (s) s.auto = false;
     this.changed(room);
   }
 
@@ -166,7 +168,19 @@ export class Rooms {
     if (action.type === 'nextHand' || action.type === 'timeout') throw new EngineError('BAD_MESSAGE');
     const seat = this.seatOf(room, uid)!;
     room.seats[seat]!.lastSeen = Date.now();
+    if (room.seats[seat]!.auto) { room.seats[seat]!.auto = false; this.sysChat(room, `${room.seats[seat]!.name} masaya döndü`); }
     applyAction(room.match, action, { now: Date.now(), seat });
+    this.changed(room);
+  }
+
+  setAuto(uid: string, on: boolean) {
+    const room = this.roomOf(uid);
+    if (!room || room.match?.status !== 'playing') throw new EngineError('NOT_PLAYING');
+    const occ = room.seats[this.seatOf(room, uid)!]!;
+    if (!!occ.auto === on) return;
+    occ.auto = on;
+    occ.lastSeen = Date.now();
+    this.sysChat(room, on ? `${occ.name} yerine bot oynuyor` : `${occ.name} masaya döndü`);
     this.changed(room);
   }
 
@@ -186,7 +200,7 @@ export class Rooms {
     return {
       code: room.code,
       settings: room.settings,
-      seats: room.seats.map((s) => s && ({ name: s.name, bot: s.bot, away: !s.bot && (s.left || !s.connected), host: !s.bot && s.uid === room.hostUid })),
+      seats: room.seats.map((s) => s && ({ name: s.name, bot: s.bot, away: !s.bot && (s.left || !s.connected), auto: !!s.auto, host: !s.bot && s.uid === room.hostUid })),
       phase: !room.match ? 'lobby' : room.match.status === 'playing' ? 'playing' : 'finished',
       chat: room.chat,
     };
@@ -212,7 +226,7 @@ export class Rooms {
   // ---------- timers / bots ----------
   private botControlled(room: Room, seat: number, now: number): boolean {
     const s = room.seats[seat];
-    if (!s || s.bot || s.left) return true;
+    if (!s || s.bot || s.left || s.auto) return true;
     return !s.connected && now - s.lastSeen >= GRACE_MS;
   }
 

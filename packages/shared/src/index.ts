@@ -5,6 +5,7 @@ export interface SeatView {
   name: string;
   bot: boolean;        // a real bot seat
   away: boolean;       // human seat currently played by the bot (left / disconnected)
+  auto: boolean;       // human handed the seat to the bot on purpose
   host: boolean;
 }
 
@@ -30,6 +31,7 @@ export type ClientMsg =
   | { t: 'again' }
   | { t: 'act'; action: Action }
   | { t: 'chat'; text: string }
+  | { t: 'auto'; on: boolean }
   | { t: 'ping' };
 
 export type ServerMsg =

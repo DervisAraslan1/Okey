@@ -102,6 +102,7 @@ function render() {
       leave: () => leave(),
       again: () => send({ t: 'again' }),
       chat: (text) => send({ t: 'chat', text }),
+      setAuto: (on) => send({ t: 'auto', on }),
       openSettings: () => settingsModal(true),
       clockOffset: () => offset,
     });
@@ -192,8 +193,23 @@ function lobby(st: State): HTMLElement {
         opt('Mod', s.mode, [['single', 'Tekli'], ['teams', 'Eşli']], (v) => set({ mode: v as TableSettings['mode'] })),
         el('details', { class: 'rules' }, el('summary', {}, `Ev kuralları (${Object.values(s.rules).filter(Boolean).length} açık)`), ...rules),
       ),
+      lobbyChat(st),
     ),
   );
+}
+
+let lobbyDraft = '';
+function lobbyChat(st: State): HTMLElement {
+  const lines = st.room.chat.map((c) => el('div', { class: `cl${c.seat < 0 ? ' sys' : ''}${c.seat === st.seat ? ' mine' : ''}` },
+    c.seat >= 0 ? el('b', {}, c.seat === st.seat ? 'Sen' : c.name) : null, c.seat >= 0 ? ': ' : '', c.text));
+  const list = el('div', { class: 'cllist tall' }, ...(lines.length ? lines : [el('div', { class: 'cl sys' }, 'Arkadaşların gelene kadar burada yazışabilirsiniz.')]));
+  const input = el('input', { class: 'chatin', maxlength: 80, placeholder: 'Mesaj yaz…', value: lobbyDraft, enterkeyhint: 'send' }) as HTMLInputElement;
+  input.addEventListener('input', () => { lobbyDraft = input.value; });
+  const go = () => { const t = input.value.trim(); if (!t) return; send({ t: 'chat', text: t }); lobbyDraft = ''; input.value = ''; };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  const focused = document.activeElement?.classList.contains('chatin');
+  requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; if (focused) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } });
+  return el('div', { class: 'card lchat' }, el('h3', {}, 'Sohbet'), list, el('div', { class: 'row' }, input, el('button', { class: 'btn primary', onclick: go }, 'Gönder')));
 }
 
 function settingsModal(inGame: boolean) {
@@ -208,6 +224,8 @@ function settingsModal(inGame: boolean) {
       el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: prefs.sound, onchange: (e: Event) => { prefs.sound = (e.target as HTMLInputElement).checked; } }), ' Ses'),
       el('div', { class: 'row' },
         document.fullscreenEnabled ? el('button', { class: 'btn ghost', onclick: () => fullscreen() }, 'Tam ekran') : null,
+        inGame && state?.room.phase === 'playing' && state.seat !== null && !state.room.seats[state.seat]?.auto
+          ? el('button', { class: 'btn ghost', title: 'Kısa bir ara: bot senin yerine oynar, istediğinde dönersin', onclick: () => { send({ t: 'auto', on: true }); close(); } }, '🤖 Bota devret') : null,
         inGame ? el('button', { class: 'btn ghost', onclick: () => { close(); leave(); } }, 'Masadan kalk') : null,
         el('button', { class: 'btn primary', onclick: () => { if (prefs.name) send({ t: 'hello', token: prefs.token, name: prefs.name }); close(); } }, 'Tamam'),
       ),

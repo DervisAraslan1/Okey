@@ -1,6 +1,6 @@
 // Game table screen: opponents, melds, discards, deck, actions, hand/match results.
 import {
-  buildSlots, canReplaceJoker, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
+  buildSlots, canReplaceJoker, identityOf, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
   type Action, type Meld, type MeldContext, type MeldInput, type PrivateHandView, type PublicHand, type PublicMatchView, type Tile,
 } from '@okey/engine';
 import type { RoomView, ServerMsg } from '@okey/shared';
@@ -14,6 +14,7 @@ export interface TableDeps {
   leave(): void;
   again(): void;
   chat(text: string): void;
+  setAuto(on: boolean): void;
   openSettings(): void;
   clockOffset(): number;
 }
@@ -54,6 +55,10 @@ export class Table {
   private tickHandle = 0;
   private lastTick = -1;
   private chatOpen = false;
+  private chatSeen = 0;       // t of the newest chat line the player has seen
+  private chatEl: { panel: HTMLElement; list: HTMLElement; n: number } | null = null;
+  private pilesScroll = 0;
+  private pilesOpen = false;
   private portraitOk = false;
 
   constructor(private d: TableDeps) {
@@ -266,14 +271,14 @@ export class Table {
     const leftPile = h.discards[leftSeat];
     const leftTop = leftPile[leftPile.length - 1];
     const canSide = this.myTurn() && h.phase === 'draw' && leftTop && leftTop.turnIndex === h.turnIndex - 1 && !leftTop.penalized;
-    const sidePile = el('button', { class: `pile side${canSide ? ' can' : ''}`, onclick: () => canSide && this.act({ type: 'takeSide' }), title: 'Yandan al' },
+    const sidePile = el('button', { class: `pile side${canSide ? ' can' : ''}`, onclick: () => (canSide ? this.act({ type: 'takeSide' }) : this.openPiles()), title: canSide ? 'Yandan al' : 'Atılan taşlar' },
       leftTop ? tileEl(leftTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
       el('span', { class: 'lbl' }, canSide ? 'yandan al' : ''));
     if (leftTop?.penalized) sidePile.classList.add('penal');
 
     const myPile = h.discards[this.me];
     const myTop = myPile[myPile.length - 1];
-    const discardZone = el('div', { id: 'mydiscard', class: `pile mine${this.myTurn() && h.phase === 'act' ? ' can' : ''}` },
+    const discardZone = el('div', { id: 'mydiscard', onclick: () => { if (!(this.myTurn() && this.h.phase === 'act')) this.openPiles(); }, class: `pile mine${this.myTurn() && h.phase === 'act' ? ' can' : ''}` },
       myTop ? tileEl(myTop.tile, { okey: h.okey }) : el('div', { class: 'tile empty' }),
       el('span', { class: 'lbl' }, this.myTurn() && h.phase === 'act' ? 'buraya at' : ''));
 
@@ -285,7 +290,8 @@ export class Table {
     const layout = el('div', { class: `layout${this.myTurn() ? ' myturn' : ''}` },
       el('div', { class: 'row-top' }, el('div', { class: 'topbtns' },
         el('button', { class: 'icon', title: 'Menü', onclick: () => this.d.openSettings() }, '☰'),
-        el('button', { class: 'icon', title: 'Sohbet', onclick: () => { this.chatOpen = !this.chatOpen; this.render(); } }, '💬'),
+        this.chatButton(),
+        el('button', { class: 'icon', title: 'Atılan taşlar', onclick: () => this.openPiles() }, '🗂'),
       ), top, el('div', { class: 'handinfo' }, `El ${h.handNumber}/${this.v.settings.hands}`, el('br'), this.okeyText())),
       el('div', { class: 'row-mid' }, left, center, right),
       el('div', { class: 'row-bar' }, sidePile, meInfo, bar, discardZone),
@@ -293,7 +299,9 @@ export class Table {
     );
     const kids: Node[] = [layout];
     if (!this.portraitOk) kids.push(el('div', { class: 'rotate' }, el('div', { class: 'phone' }), el('b', {}, 'Telefonu yan çevir'), el('span', { class: 'dim' }, 'Istaka yan ekranda rahat sığıyor.'), el('button', { class: 'btn ghost', onclick: () => { this.portraitOk = true; this.render(); } }, 'Böyle devam et')));
+    if (this.mySeatView()?.auto) kids.push(el('div', { class: 'autobar' }, el('span', {}, '🤖 Bot senin yerine oynuyor'), el('button', { class: 'btn primary small', onclick: () => this.d.setAuto(false) }, 'Masaya dön')));
     if (this.chatOpen) kids.push(this.chatPanel());
+    if (this.pilesOpen) kids.push(this.pilesOverlay());
     if (h.phase === 'finished' && h.result) kids.push(this.resultOverlay());
     this.root.replaceChildren(...kids);
     this.chatBubbles();
@@ -338,7 +346,7 @@ export class Table {
       el('div', { class: 'ometa' }, el('span', { class: 'tc' }, `${p.tileCount} taş`), el('span', { class: 'pts' }, `${this.fmt(this.v.totals[seat])} puan`), this.penaltyEl(seat), this.seatBadge(seat)),
     );
     // each player's discard pile lies to their right (next player's left)
-    const pileEl = el('div', { class: `opile${topTile?.penalized ? ' penal' : ''}` }, topTile ? tileEl(topTile.tile, { okey: this.h.okey, small: true }) : el('div', { class: 'tile sm empty' }));
+    const pileEl = el('div', { class: `opile${topTile?.penalized ? ' penal' : ''}`, onclick: () => this.openPiles(), title: 'Atılan taşlar' }, topTile ? tileEl(topTile.tile, { okey: this.h.okey, small: true }) : el('div', { class: 'tile sm empty' }));
     const box = el('div', { class: `opp ${pos}`, 'data-seat': String(seat) }, avatar, info, pos === 'left' ? null : pileEl);
     return box;
   }
@@ -467,16 +475,83 @@ export class Table {
   }
 
   // ---------- chat ----------
+  private mySeatView() { return this.st?.room.seats[this.me] ?? null; }
+
+  private chatButton(): HTMLElement {
+    const chat = this.st!.room.chat;
+    const unread = this.chatOpen ? 0 : chat.filter((c) => c.t > this.chatSeen && c.seat !== this.me).length;
+    return el('button', { class: 'icon chatbtn', title: 'Sohbet', onclick: () => { this.chatOpen = !this.chatOpen; if (!this.chatOpen) this.chatEl = null; this.render(); } }, '💬',
+      unread ? el('span', { class: 'unread' }, unread > 9 ? '9+' : String(unread)) : null);
+  }
+
+  /** The chat panel is built once and kept while open, so typing survives the frequent re-renders. */
   private chatPanel(): HTMLElement {
-    const input = el('input', { class: 'chatin', maxlength: 80, placeholder: 'Mesaj yaz…' }) as HTMLInputElement;
-    const sendText = () => { if (input.value.trim()) { this.d.chat(input.value); input.value = ''; this.chatOpen = false; this.render(); } };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendText(); });
-    const lines = this.st!.room.chat.slice(-8).map((c) => el('div', { class: `cl${c.seat < 0 ? ' sys' : ''}` }, c.seat >= 0 ? el('b', {}, c.seat === this.me ? 'Sen' : c.name) : null, c.seat >= 0 ? ': ' : '', c.text));
-    return el('div', { class: 'chatpanel' },
-      el('div', { class: 'cllist' }, ...lines),
-      el('div', { class: 'quick' }, ...QUICK.map((q) => el('button', { class: 'q', onclick: () => { this.d.chat(q); this.chatOpen = false; this.render(); } }, q))),
-      el('div', { class: 'row' }, input, el('button', { class: 'btn primary', onclick: sendText }, 'Gönder'), el('button', { class: 'btn ghost', onclick: () => { this.chatOpen = false; this.render(); } }, '✕')),
-    );
+    const chat = this.st!.room.chat;
+    if (chat.length) this.chatSeen = Math.max(this.chatSeen, chat[chat.length - 1].t);
+    if (!this.chatEl) {
+      const input = el('input', { class: 'chatin', maxlength: 80, placeholder: 'Mesaj yaz…', enterkeyhint: 'send' }) as HTMLInputElement;
+      const sendText = () => { const t = input.value.trim(); if (!t) return; this.d.chat(t); input.value = ''; input.focus(); };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendText(); });
+      const close = () => { this.chatOpen = false; this.chatEl = null; this.render(); };
+      const list = el('div', { class: 'cllist' });
+      const panel = el('div', { class: 'chatpanel' },
+        el('div', { class: 'chead' }, el('b', {}, 'Sohbet'), el('button', { class: 'btn ghost small', onclick: close }, '✕')),
+        list,
+        el('div', { class: 'quick' }, ...QUICK.map((q) => el('button', { class: 'q', onclick: () => this.d.chat(q) }, q))),
+        el('div', { class: 'row' }, input, el('button', { class: 'btn primary', onclick: sendText }, 'Gönder')),
+      );
+      this.chatEl = { panel, list, n: -1 };
+    }
+    const key = chat.length ? chat[chat.length - 1].t + chat.length : 0;
+    if (this.chatEl.n !== key) {
+      this.chatEl.n = key;
+      const { list } = this.chatEl;
+      list.replaceChildren(...(chat.length ? chat : [{ seat: -1, name: '', text: 'Henüz mesaj yok. Selam ver!', t: 0 }]).map((c) =>
+        el('div', { class: `cl${c.seat < 0 ? ' sys' : ''}${c.seat === this.me ? ' mine' : ''}` }, c.seat >= 0 ? el('b', {}, c.seat === this.me ? 'Sen' : c.name) : null, c.seat >= 0 ? ': ' : '', c.text)));
+      requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
+    }
+    return this.chatEl.panel;
+  }
+
+  // ---------- discard history ----------
+  private openPiles() { this.pilesOpen = true; this.pilesScroll = 0; this.render(); }
+
+  private pilesOverlay(): HTMLElement {
+    const h = this.h;
+    const close = () => { this.pilesOpen = false; this.render(); };
+    // play order starting with me: me -> right -> top -> left
+    const order = [0, 1, 2, 3].map((k) => (this.me + k) % 4);
+    const rows = order.map((seat) => {
+      const sv = this.st!.room.seats[seat];
+      const pile = h.discards[seat];
+      return el('div', { class: 'prow' },
+        el('div', { class: 'pname' }, seat === this.me ? 'Sen' : sv?.name ?? '—', el('small', { class: 'dim' }, ` ${pile.length}`)),
+        el('div', { class: 'ptiles' }, ...(pile.length ? pile.map((d) => {
+          const t = tileEl(d.tile, { okey: h.okey, small: true });
+          if (d.penalized) t.classList.add('penal');
+          if (d.returned) t.classList.add('gone');
+          return t;
+        }) : [el('span', { class: 'dim' }, 'henüz atmadı')])));
+    });
+    // how many copies of each tile are out of play (discarded, on the table, gösterge)
+    const seen = new Map<string, number>();
+    const add = (t: Tile) => { const id = identityOf(t, h.okey); const k = `${id.color}${id.number}`; seen.set(k, (seen.get(k) ?? 0) + 1); };
+    for (const pile of h.discards) for (const d of pile) if (!d.returned) add(d.tile);
+    for (const m of h.melds) for (const mt of m.tiles) add(mt.tile);
+    add(h.gosterge);
+    const colors = ['red', 'yellow', 'blue', 'black'] as const;
+    const grid = el('div', { class: 'seengrid' }, ...colors.map((c) => el('div', { class: 'srow' }, ...Array.from({ length: 13 }, (_, i) => {
+      const n = seen.get(`${c}${i + 1}`) ?? 0;
+      const isOkey = h.okey.color === c && h.okey.number === i + 1;
+      return el('div', { class: `scell c-${c} s${Math.min(n, 2)}${isOkey ? ' okey' : ''}`, title: `${n}/2 görünüyor` }, String(i + 1));
+    }))));
+    const card = el('div', { class: 'card piles', onscroll: () => { this.pilesScroll = card.scrollTop; } },
+        el('div', { class: 'chead' }, el('b', {}, 'Atılan taşlar'), el('button', { class: 'btn ghost small', onclick: close }, '✕')),
+        ...rows,
+        el('div', { class: 'chead' }, el('b', {}, 'Görünen taşlar'), el('small', { class: 'dim' }, 'soluk: 1 tanesi çıktı · üstü çizili: ikisi de çıktı (atılan, masada, gösterge)')),
+        grid);
+    requestAnimationFrame(() => { card.scrollTop = this.pilesScroll; });
+    return el('div', { class: 'overlay', onclick: (e: Event) => { if (e.target === e.currentTarget) close(); } }, card);
   }
 
   private chatBubbles() {
@@ -487,7 +562,7 @@ export class Table {
       if (!target) continue;
       target.querySelector('.bubble')?.remove();
       target.append(el('div', { class: 'bubble' }, c.text));
-      if (c.t > this.lastChatT) { this.lastChatT = c.t; if (c.seat !== this.me) sfx.tick(); }
+      if (c.t > this.lastChatT) { this.lastChatT = c.t; if (c.seat !== this.me) { sfx.tick(); vibrate(10); } }
     }
   }
 
