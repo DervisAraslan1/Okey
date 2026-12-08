@@ -94,6 +94,8 @@ function codeFromUrl(): string | null {
 }
 
 // ---------- screens ----------
+let swapPick: number | null = null;
+
 function savedSettings(): Partial<TableSettings> | undefined {
   try { const s = localStorage.getItem('okey.settings'); return s ? JSON.parse(s) : undefined; } catch { return undefined; }
 }
@@ -209,11 +211,17 @@ function lobby(st: State): HTMLElement {
     if (navigator.share) { try { await navigator.share({ title: 'Okey', text, url: link }); return; } catch { /* cancelled */ } }
     try { await navigator.clipboard.writeText(link); toast('Bağlantı kopyalandı', 'good'); } catch { prompt('Bağlantıyı kopyala:', link); }
   };
-  const seats = r.seats.map((s, i) => el('div', { class: `seat${s ? '' : ' empty'}${i === st.seat ? ' me' : ''}` },
+  const teams = r.settings.mode === 'teams';
+  const seatEl = (s: (typeof r.seats)[number], i: number) => el('div', { class: `seat${s ? '' : ' empty'}${i === st.seat ? ' me' : ''}${teams ? ` team${i % 2}` : ''}${swapPick === i ? ' pick' : ''}`,
+      onclick: host && teams ? () => { if (swapPick === null) { swapPick = i; render(); } else { const a = swapPick; swapPick = null; if (a !== i) send({ t: 'swapSeats', a, b: i }); else render(); } } : undefined },
     el('div', { class: 'avatar' }, el('span', {}, s ? s.name.replace(/^Bot /, '').slice(0, 1).toUpperCase() : '+')),
     el('div', { class: 'sname' }, s ? s.name : 'Boş koltuk', s?.host ? el('span', { class: 'tag' }, 'oda sahibi') : null, s?.bot ? el('span', { class: 'tag' }, 'bot') : null, i === st.seat ? el('span', { class: 'tag me' }, 'sen') : null),
-    host && s && i !== st.seat ? el('button', { class: 'btn ghost small', onclick: () => send({ t: 'removeSeat', seat: i }) }, s.bot ? 'Botu kaldır' : 'Çıkar') : null,
-  ));
+    host && s && i !== st.seat ? el('button', { class: 'btn ghost small', onclick: (e: Event) => { e.stopPropagation(); send({ t: 'removeSeat', seat: i }); } }, s.bot ? 'Botu kaldır' : 'Çıkar') : null,
+  );
+  const seats: HTMLElement[] = teams
+    ? [0, 1].map((tm) => el('div', { class: `teambox team${tm}` }, el('div', { class: 'tlabel' }, `Takım ${tm + 1}`), seatEl(r.seats[tm], tm), seatEl(r.seats[tm + 2], tm + 2)))
+    : r.seats.map(seatEl);
+  if (teams && host) seats.push(el('p', { class: 'dim small' }, swapPick === null ? 'Eşleri değiştirmek için iki koltuğa sırayla dokun.' : 'Şimdi yer değiştireceği koltuğa dokun.'));
   const set = (patch: Partial<TableSettings>) => send({ t: 'settings', settings: patch });
   const s = r.settings;
   const opt = <T extends string | number>(label: string, cur: T, vals: [T, string][], f: (v: T) => void) =>
@@ -237,6 +245,8 @@ function lobby(st: State): HTMLElement {
         opt('El sayısı', s.hands, [[5, '5'], [7, '7'], [9, '9'], [11, '11']], (v) => set({ hands: v as TableSettings['hands'] })),
         opt('Tur süresi', s.turnSeconds, [[20, '20 sn'], [30, '30 sn'], [45, '45 sn'], [60, '60 sn']], (v) => set({ turnSeconds: v })),
         opt('Mod', s.mode, [['single', 'Tekli'], ['teams', 'Eşli']], (v) => set({ mode: v as TableSettings['mode'] })),
+        opt('Yardım', s.assist === false ? 'off' : 'on', [['on', 'Yardımlı'], ['off', 'Yardımsız']], (v) => set({ assist: v === 'on' })),
+        el('p', { class: 'dim small' }, s.assist === false ? 'Yardımsız: Seri diz, sayaçlar, İşle düğmeleri ve uyarılar yok, her şeyi sen yaparsın.' : 'Yardımlı: otomatik dizme, açma sayacı, İşle düğmesi, işlek taş işareti ve ceza uyarıları açık.'),
         el('details', { class: 'rules' }, el('summary', {}, `Ev kuralları (${Object.values(s.rules).filter(Boolean).length} açık)`), ...rules),
       ),
       lobbyChat(st),

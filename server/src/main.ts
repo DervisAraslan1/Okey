@@ -131,6 +131,7 @@ function handle(c: Conn, msg: ClientMsg) {
     case 'settings': rooms.setSettings(uid, msg.settings ?? {}); break;
     case 'addBot': rooms.addBot(uid); break;
     case 'removeSeat': rooms.removeSeat(uid, Number(msg.seat)); break;
+    case 'swapSeats': rooms.swapSeats(uid, Number(msg.a), Number(msg.b)); break;
     case 'start': rooms.start(uid); break;
     case 'again': rooms.again(uid); break;
     case 'act': if (!msg.action || typeof msg.action !== 'object') throw new EngineError('BAD_MESSAGE'); rooms.act(uid, msg.action); break;

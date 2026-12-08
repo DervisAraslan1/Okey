@@ -27,6 +27,7 @@ export type ClientMsg =
   | { t: 'settings'; settings: Partial<TableSettings> }
   | { t: 'addBot' }
   | { t: 'removeSeat'; seat: number }
+  | { t: 'swapSeats'; a: number; b: number }
   | { t: 'start' }
   | { t: 'again' }
   | { t: 'act'; action: Action }

@@ -144,6 +144,15 @@ export class Rooms {
     this.changed(room);
   }
 
+  /** Host swaps two seats in the lobby (who partners whom in teams mode: seats 0+2 vs 1+3). */
+  swapSeats(uid: string, a: number, b: number) {
+    const room = this.hostRoom(uid);
+    if (room.match?.status === 'playing') throw new EngineError('ALREADY_STARTED');
+    if (![a, b].every((x) => Number.isInteger(x) && x >= 0 && x < 4) || a === b) return;
+    [room.seats[a], room.seats[b]] = [room.seats[b], room.seats[a]];
+    this.changed(room);
+  }
+
   start(uid: string) {
     const room = this.hostRoom(uid);
     if (room.match?.status === 'playing') throw new EngineError('ALREADY_STARTED');
@@ -379,6 +388,7 @@ export function sanitizeSettings(s: Partial<TableSettings>, base: TableSettings)
   if (typeof s.turnSeconds === 'number') out.turnSeconds = Math.min(120, Math.max(15, Math.round(s.turnSeconds)));
   if (s.finishReward === 'finisher' || s.finishReward === 'opponents') out.finishReward = s.finishReward;
   if (s.k6Mode === 'self' || s.k6Mode === 'others') out.k6Mode = s.k6Mode;
+  if (typeof s.assist === 'boolean') out.assist = s.assist;
   if (s.rules) for (const k of Object.keys(out.rules) as (keyof TableSettings['rules'])[]) if (typeof s.rules[k] === 'boolean') out.rules[k] = s.rules[k];
   return out;
 }

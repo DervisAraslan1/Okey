@@ -125,6 +125,8 @@ export interface TableSettings {
   finishReward: 'finisher' | 'opponents'; // 3.5 (teams only)
   k6Mode: 'self' | 'others';
   rules: RuleFlags;
+  /** Assisted play (auto arrange, counters, işle buttons, warnings). Missing = on. */
+  assist?: boolean;
 }
 
 export const CONST = {
@@ -151,6 +153,7 @@ export const DEFAULT_SETTINGS: TableSettings = {
   turnSeconds: 30,
   finishReward: 'finisher',
   k6Mode: 'self',
+  assist: true,
   rules: { k1: false, k2: false, k3: false, k4: false, k5: false, k6: false, k7: false, k8: false, k9: false, k10: false },
 };
 

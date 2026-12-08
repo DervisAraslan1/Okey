@@ -391,3 +391,25 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 /* placeholder fits the box (the typed code keeps its wide spacing) */
 input.code::placeholder { letter-spacing: .06em; font-size: .82em; font-weight: 600; }
 .sname .tag { white-space: nowrap; }
+
+/* ---------- işlek işareti (yardımlı) ---------- */
+.tile.hint { box-shadow: 0 0 0 2px var(--good), 0 0 10px 1px color-mix(in srgb, var(--good) 70%, transparent), 0 calc(var(--tw) * .06) 0 var(--tile-edge); }
+.tile.hint::after { content: "İ"; position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--good); color: #fff; font: 800 9px/13px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 2px rgba(0,0,0,.4); pointer-events: none; }
+.sorts.off { visibility: hidden; }
+
+/* ---------- eşli ---------- */
+.pbar.mate { box-shadow: inset 0 0 0 2px #3b82f6; }
+.pbar.rival { box-shadow: inset 0 0 0 2px #ef4444aa; }
+.pbar .tm { display: inline-block; font-size: .5rem; font-weight: 800; letter-spacing: .04em; padding: 1px 4px; border-radius: 4px; background: #ef4444; color: #fff; margin-left: 3px; }
+.pbar .tm.mate { background: #3b82f6; }
+.teambox { border-radius: 12px; padding: 6px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.teambox.team0 { background: color-mix(in srgb, #3b82f6 14%, transparent); border: 1px solid #3b82f6aa; }
+.teambox.team1 { background: color-mix(in srgb, #ef4444 14%, transparent); border: 1px solid #ef4444aa; }
+.teambox .tlabel { font-size: .72rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; opacity: .85; }
+.seat.pick { outline: 2px dashed #facc15; outline-offset: 2px; }
+.teambox .seat { cursor: pointer; }
+.teambox .seat { flex-wrap: nowrap; padding: 6px; gap: 6px; }
+.teambox .seat .avatar { flex: none; }
+.teambox .seat .sname { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; font-size: .85rem; overflow: hidden; }
+.teambox .seat .sname .tag { font-size: .6rem; }
+.teambox .seat .btn.small { flex: none; padding: 3px 7px; font-size: .62rem; }
