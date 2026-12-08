@@ -225,6 +225,29 @@ export class Table {
   }
 
   /** "İşle": lay every işlek tile at once. The server takes them in order, each one on the table left by the last. */
+  /** After opening: melds the player arranged on the rack (adjacent tiles), keeping one tile to discard. */
+  private rackMelds(): MeldInput[] {
+    const opened = this.iAmOpened();
+    if (opened === 'none' || !this.priv) return [];
+    const c = this.rackCount();
+    const out: MeldInput[] = []; let used = 0; const n = this.priv.rack.length;
+    for (const m of opened === 'pairs' ? c.pairs : c.series) if (n - used - m.tiles.length >= 1) { out.push(m); used += m.tiles.length; }
+    return out;
+  }
+
+  private layRackMelds(confirmed = false) {
+    const list = this.rackMelds();
+    if (!list.length) return toast('Istakada indirilecek per yok', 'info');
+    if (!confirmed && list.some((m) => m.tiles.some((t) => t.joker))) {
+      void ask('Perlerden birinde okey var. Rakip okeyin yerine gerçek taşı koyup okeyi alırsa sen +101 yersin. Yine de indirilsin mi?', 'İndir').then((ok) => ok && this.layRackMelds(true));
+      return;
+    }
+    const pairs = this.iAmOpened() === 'pairs';
+    for (const m of list) this.act(pairs ? { type: 'layMeld', meld: m, areaSeat: this.me } : { type: 'layMeld', meld: m });
+    this.rack.clearSelection();
+    toast(`${list.length} per indirildi`, 'good');
+  }
+
   private islemeAll() {
     const plan = this.islekPlan();
     if (!plan.length) return toast('İndirilecek ya da işlenecek taş yok', 'info');
@@ -652,6 +675,8 @@ export class Table {
     }
     if (mine && h.phase === 'act') {
       if (opened !== 'none' && sel.length >= 2) main.append(btn('İndir', () => this.laySelected(), 'primary'));
+      const rm = sel.length >= 2 ? [] : this.rackMelds();
+      if (rm.length) main.append(btn(`Per aç ${rm.length}`, () => this.layRackMelds(), 'primary pulse'));
       const plan = opened !== 'none' ? this.islekPlan() : [];
       if (plan.length) { const lays = plan.filter((a) => a.type === 'layMeld').length; main.append(btn(lays ? `İndir ve işle ${plan.length}` : `İşle ${plan.length}`, () => this.islemeAll(), 'primary pulse')); }
       if (sel.length === 1) main.append(btn('At', () => this.discard(sel[0].id), 'warn'));

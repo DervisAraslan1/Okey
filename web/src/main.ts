@@ -67,6 +67,8 @@ function onMsg(m: ServerMsg) {
       offset = m.now - Date.now();
       state = m;
       inRoom = m.room.code;
+      // the host's ticks are remembered in this browser for the next room
+      if (m.host) { try { localStorage.setItem('okey.settings', JSON.stringify(m.room.settings)); } catch { /* private mode */ } }
       if (location.pathname !== '/' + m.room.code) history.replaceState(null, '', '/' + m.room.code);
       render();
       break;
@@ -92,6 +94,10 @@ function codeFromUrl(): string | null {
 }
 
 // ---------- screens ----------
+function savedSettings(): Partial<TableSettings> | undefined {
+  try { const s = localStorage.getItem('okey.settings'); return s ? JSON.parse(s) : undefined; } catch { return undefined; }
+}
+
 function render() {
   if (!helloDone) { app.replaceChildren(el('div', { class: 'splash' }, el('div', { class: 'logo' }, '101'), el('p', {}, 'Bağlanıyor…'))); return; }
   if (!state || !inRoom) { destroyTable(); app.replaceChildren(home()); return; }
@@ -138,7 +144,7 @@ function home(): HTMLElement {
   const code = el('input', { class: 'code', maxlength: 5, placeholder: 'ODA KODU', value: urlCode ?? '', autocapitalize: 'characters' }) as HTMLInputElement;
   code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
   const join = () => { sfx.unlock(); if (needName(name)) return; if (code.value.length !== 5) { toast('5 haneli oda kodunu yaz', 'bad'); code.focus(); return; } send({ t: 'join', code: code.value }); };
-  const create = () => { sfx.unlock(); if (needName(name)) return; send({ t: 'create' }); };
+  const create = () => { sfx.unlock(); if (needName(name)) return; send({ t: 'create', settings: savedSettings() }); };
   code.addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
   return el('div', { class: 'home' },
     el('div', { class: 'brand' }, el('div', { class: 'logo' }, '101'), el('h1', {}, 'Okey'), el('p', { class: 'dim' }, 'Arkadaşlarınla 101 okey. Eksik kalırsa botlar oturur.')),
