@@ -1,5 +1,6 @@
 // Game table screen: opponents, melds, discards, deck, actions, hand/match results.
 import {
+  openThreshold,
   buildSlots, canReplaceJoker, identityOf, runInfo, setInfo, extendTargets, isIslek, isOkeyTile, meldPoints, mod3, slotOf, tryExtend,
   type Action, type Meld, type MeldContext, type MeldInput, type PrivateHandView, type PublicHand, type PublicMatchView, type Tile,
 } from '@okey/engine';
@@ -110,8 +111,7 @@ export class Table {
   private iAmOpened() { return this.h.players[this.me].opened; }
   private fmt(n: number) { return this.v.settings.rules.k7 ? mod3(n) : String(n); }
   private threshold() {
-    const k4 = this.v.settings.rules.k4;
-    return { series: k4 ? Math.max(101, this.h.highestSeriesOpening + 1) : 101, pairs: k4 ? Math.max(5, this.h.highestPairOpening + 1) : 5 };
+    return { series: openThreshold(this.h, this.v.settings, this.me, 'series'), pairs: openThreshold(this.h, this.v.settings, this.me, 'pairs') };
   }
 
   // ---------- meld building ----------

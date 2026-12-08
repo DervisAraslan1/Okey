@@ -127,6 +127,8 @@ export interface TableSettings {
   rules: RuleFlags;
   /** Assisted play (auto arrange, counters, işle buttons, warnings). Missing = on. */
   assist?: boolean;
+  /** Teams + K4: does the partner's opening raise my threshold (eşe katlama)? Missing = yes. */
+  k4Team?: boolean;
 }
 
 export const CONST = {

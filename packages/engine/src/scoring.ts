@@ -74,3 +74,21 @@ export function mod3(n: number): string {
   const r = a % 3;
   return r === 0 ? `${sign}${q}` : `${sign}${q} yan ${r}`;
 }
+
+/** Opening threshold for `seat` (K4 katlamalı: highest earlier opening + 1). In teams mode with
+ * `k4Team === false` (eşe katlama yok) the partner's opening does not raise it. */
+export function openThreshold(
+  h: { players: readonly { seat: number; opened: 'none' | 'series' | 'pairs'; openingValue: number }[] },
+  settings: TableSettings, seat: number, kind: 'series' | 'pairs',
+): number {
+  const base = kind === 'series' ? CONST.OPEN_THRESHOLD : CONST.PAIR_THRESHOLD;
+  if (!settings.rules.k4) return base;
+  const skipMate = settings.mode === 'teams' && settings.k4Team === false;
+  let hi = 0;
+  for (const p of h.players) {
+    if (p.opened !== kind || p.seat === seat) continue;
+    if (skipMate && teamOf(p.seat) === teamOf(seat)) continue;
+    hi = Math.max(hi, p.openingValue);
+  }
+  return Math.max(base, hi + 1);
+}

@@ -389,6 +389,7 @@ export function sanitizeSettings(s: Partial<TableSettings>, base: TableSettings)
   if (s.finishReward === 'finisher' || s.finishReward === 'opponents') out.finishReward = s.finishReward;
   if (s.k6Mode === 'self' || s.k6Mode === 'others') out.k6Mode = s.k6Mode;
   if (typeof s.assist === 'boolean') out.assist = s.assist;
+  if (typeof s.k4Team === 'boolean') out.k4Team = s.k4Team;
   if (s.rules) for (const k of Object.keys(out.rules) as (keyof TableSettings['rules'])[]) if (typeof s.rules[k] === 'boolean') out.rules[k] = s.rules[k];
   return out;
 }

@@ -5,7 +5,7 @@ import {
 import { faceValue, isOkeyTile, tileById } from './tiles';
 import { buildSlots, canReplaceJoker, isIslek, meldPoints, slotOf, tryExtend, type MeldContext } from './melds';
 import { dealHand } from './deal';
-import { sameTeam, scoreHand, teamOf, type FinishInfo } from './scoring';
+import { openThreshold, sameTeam, scoreHand, teamOf, type FinishInfo } from './scoring';
 import { mulberry32 } from './rng';
 
 export interface ApplyContext { now: number; seat: number | null }
@@ -267,11 +267,11 @@ export function applyAction(match: MatchState, action: Action, ctx: ApplyContext
       let value = 0;
       if (action.kind === 'series') {
         value = built.reduce((s, tiles, i) => s + meldPoints(action.melds[i].kind, tiles.map((t) => slotOf(t, mctx))), 0);
-        const threshold = settings.rules.k4 ? Math.max(CONST.OPEN_THRESHOLD, hand.highestSeriesOpening + 1) : CONST.OPEN_THRESHOLD;
+        const threshold = openThreshold(hand, settings, p.seat, 'series');
         if (value < threshold) throw new EngineError('BELOW_THRESHOLD', `${value} < ${threshold}`);
       } else {
         value = built.length;
-        const threshold = settings.rules.k4 ? Math.max(CONST.PAIR_THRESHOLD, hand.highestPairOpening + 1) : CONST.PAIR_THRESHOLD;
+        const threshold = openThreshold(hand, settings, p.seat, 'pairs');
         if (value < threshold) throw new EngineError('BELOW_THRESHOLD', `${value} < ${threshold}`);
       }
       // commit

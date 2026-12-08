@@ -1,6 +1,7 @@
 // Bot brain: picks ONE action for the seat whose turn it is. Uses only what that
 // seat may know: its own rack plus the public table (discards, melds, gösterge).
 import {
+  openThreshold,
   buildSlots, canReplaceJoker, meldPoints, slotOf, extendTargets, faceValue, identityOf, isIslek, isOkeyTile, tryExtend,
   type Action, type HandState, type MatchState, type MeldContext, type PlayerHand, type Tile,
 } from '@okey/engine';
@@ -26,11 +27,10 @@ function view(match: MatchState, seat: number): View {
   const seen: Tile[] = [hand.gosterge, ...p.rack];
   for (const pile of hand.discards) for (const d of pile) seen.push(d.tile);
   for (const m of hand.melds) for (const mt of m.tiles) if (!mt.joker) seen.push(mt.tile);
-  const k4 = match.settings.rules.k4;
   return {
     match, hand, p, seat, ctx, visible: visibleCounts(seen),
-    seriesThr: k4 ? Math.max(101, hand.highestSeriesOpening + 1) : 101,
-    pairsThr: k4 ? Math.max(5, hand.highestPairOpening + 1) : 5,
+    seriesThr: openThreshold(hand, match.settings, seat, 'series'),
+    pairsThr: openThreshold(hand, match.settings, seat, 'pairs'),
   };
 }
 

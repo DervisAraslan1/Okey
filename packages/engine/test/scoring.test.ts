@@ -1,3 +1,4 @@
+import { openThreshold } from "../src/scoring";
 import { describe, expect, it } from 'vitest';
 import { scoreHand, startMatch, applyAction, teamTotals } from '../src';
 import { NOW, T, makeMatch, settings } from './helpers';
@@ -91,5 +92,25 @@ describe('scoring', () => {
     expect(m.totals).toEqual([sum(0), sum(1), sum(2), sum(3)]);
     expect(teamTotals(m)[0]).toBe(m.totals[0] + m.totals[2]);
     void dealer1;
+  });
+});
+
+describe('openThreshold (K4 katlamalı, eşe katlama)', () => {
+  const P = (seat: number, opened: 'none' | 'series' | 'pairs', openingValue: number) => ({ seat, opened, openingValue });
+  const h = { players: [P(0, 'none', 0), P(1, 'series', 110), P(2, 'series', 125), P(3, 'pairs', 6)] };
+  it('katlamasız: always 101 / 5', () => {
+    expect(openThreshold(h, settings(), 0, 'series')).toBe(101);
+    expect(openThreshold(h, settings(), 0, 'pairs')).toBe(5);
+  });
+  it('katlamalı: highest opening + 1, partner included by default', () => {
+    expect(openThreshold(h, settings({}, { k4: true }), 0, 'series')).toBe(126);
+    expect(openThreshold(h, settings({ mode: 'teams' }, { k4: true }), 0, 'series')).toBe(126);
+    expect(openThreshold(h, settings({}, { k4: true }), 1, 'pairs')).toBe(7);
+  });
+  it('eşli + eşe katlama yok: partner (seat 2) does not raise seat 0', () => {
+    const s = settings({ mode: 'teams', k4Team: false }, { k4: true });
+    expect(openThreshold(h, s, 0, 'series')).toBe(111); // only rival seat 1 (110) counts
+    expect(openThreshold(h, s, 1, 'series')).toBe(126); // rival seat 2 counts for seat 1
+    expect(openThreshold(h, s, 1, 'pairs')).toBe(5);    // seat 3 is seat 1's partner
   });
 });

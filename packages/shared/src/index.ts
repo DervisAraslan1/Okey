@@ -46,7 +46,6 @@ export const RULES: { key: keyof RuleFlags; title: string; desc: string }[] = [
   { key: 'k1', title: 'İlk tur yandan alma yok', desc: 'Her elin ilk 4 atışı yandan alınamaz.' },
   { key: 'k2', title: 'Yandan açtırma cezası', desc: 'Yandan aldığın taşla açarsan, taşı atan puanın ×10 (çiftte ×20) ceza yer.' },
   { key: 'k3', title: 'Gösterge eşi çiftte joker', desc: 'Göstergenin eşi çift yaparken okey gibi davranır.' },
-  { key: 'k4', title: 'Katlamalı açma', desc: 'Sonra açan, en yüksek açılıştan fazlasıyla açmalı.' },
   { key: 'k5', title: 'Çifte gitme', desc: 'Açmadan önce "çifte gidiyorum" denebilir; açamazsan 404.' },
   { key: 'k6', title: 'Yüksek açılış bonusu', desc: '150+ seri ya da 7+ çiftle açana -101.' },
   { key: 'k7', title: 'Üçlü sayma', desc: 'Puanlar "33 yan 2" gibi gösterilir.' },
