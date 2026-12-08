@@ -24,6 +24,8 @@ export interface Room {
 }
 
 const GRACE_MS = 4000;            // a disconnected player keeps the turn this long
+/** Bot thinking pause multiplier; 1 in production, smaller for local test runs (BOT_PACE=0.15). */
+const BOT_PACE = Math.min(1, Math.max(0.05, Number(process.env.BOT_PACE ?? 1) || 1));
 const BOT_NAMES = ['Bot Ayşe', 'Bot Cemil', 'Bot Nuri', 'Bot Sevim', 'Bot Rıza', 'Bot Hülya'];
 const CODE_ABC = 'ABCDEFGHJKLMNPRSTUVYZ23456789';
 
@@ -244,7 +246,7 @@ export class Rooms {
       delay = Math.max(0, (m.nextHandAt ?? now) - now) + 60; // setTimeout may fire a few ms early -> TOO_EARLY
       job = () => this.safe(room, () => applyAction(m, { type: 'nextHand' }, { now: Date.now(), seat: null }));
     } else if (this.botControlled(room, h.turnSeat, now)) {
-      delay = h.phase === 'draw' ? 900 + Math.random() * 700 : 650 + Math.random() * 450;
+      delay = (h.phase === 'draw' ? 900 + Math.random() * 700 : 650 + Math.random() * 450) * BOT_PACE;
       job = () => this.botStep(room);
     } else {
       const s = room.seats[h.turnSeat]!;

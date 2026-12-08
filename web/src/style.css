@@ -387,3 +387,7 @@ details.rules summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .pbar.left .pscore, .pbar.right .pscore { padding: 1px 5px; font-size: .62rem; }
 .pbar.left .pcnt, .pbar.right .pcnt { font-size: .52rem; }
 .pbar.left .badge, .pbar.right .badge, .pbar.left .pen, .pbar.right .pen { font-size: .46rem; padding: 0 3px; }
+
+/* placeholder fits the box (the typed code keeps its wide spacing) */
+input.code::placeholder { letter-spacing: .06em; font-size: .82em; font-weight: 600; }
+.sname .tag { white-space: nowrap; }

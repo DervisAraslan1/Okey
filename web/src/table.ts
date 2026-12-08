@@ -5,7 +5,8 @@ import {
 } from '@okey/engine';
 import type { RoomView, ServerMsg } from '@okey/shared';
 import { Rack } from './rack';
-import { planIslek } from './islek';
+import { bestPackingWith, planAll, planUses } from './islek';
+import { bestPacking, pairsInfo } from '@okey/bot';
 import { ask, el, sfx, tileEl, tileText, toast, vibrate } from './util';
 
 type State = Extract<ServerMsg, { t: 'state' }>;
@@ -71,6 +72,13 @@ export class Table {
       onBoard: (id) => this.autoIslek(id),
       onDouble: (id) => this.autoIslek(id),
       isMeld: (tiles) => this.build(tiles, true) !== null,
+      onLayGroup: (ids) => {
+        if (!this.myTurn() || this.h.phase !== 'act') return toast('Şimdi olmaz', 'bad');
+        if (this.iAmOpened() === 'none') return toast('Per indirmek için önce açman lazım', 'bad');
+        this.rack.selected = new Set(ids);
+        this.laySelected();
+      },
+      canDiscard: () => !!this.st?.view?.hand && this.myTurn() && this.h.phase === 'act',
     });
     this.tickHandle = window.setInterval(() => this.tick(), 250);
     window.addEventListener('resize', this.onResize);
@@ -134,7 +142,11 @@ export class Table {
       else if (b.length === 2) { const m = this.build(b); if (m) pairs.push(m); }
     }
     const total = series.reduce((s, m) => s + this.points(m), 0);
-    return { series, pairs, total, used };
+    // while a side-taken tile is owed, opening only counts if that tile is inside the melds
+    const side = this.priv?.sideObligation ? this.priv.sideTakenTileId : null;
+    const sideIn = side === null || used.has(side);
+    const sideInPairs = side === null || pairs.some((m) => m.tiles.some((x) => x.tileId === side));
+    return { series, pairs, total, used, sideIn, sideInPairs };
   }
 
   // ---------- actions ----------
@@ -209,16 +221,17 @@ export class Table {
 
   private islekPlan(): Action[] {
     if (!this.priv || !this.myTurn() || this.h.phase !== 'act' || this.iAmOpened() === 'none') return [];
-    return planIslek(this.h.melds, this.priv.rack, this.iAmOpened() === 'pairs', this.ctx());
+    return planAll(this.h.melds, this.priv.rack, this.iAmOpened() as 'series' | 'pairs', this.me, this.ctx(), this.priv.sideObligation ? this.priv.sideTakenTileId : null);
   }
 
   /** "İşle": lay every işlek tile at once. The server takes them in order, each one on the table left by the last. */
   private islemeAll() {
     const plan = this.islekPlan();
-    if (!plan.length) return toast('İşlenecek taş yok', 'info');
+    if (!plan.length) return toast('İndirilecek ya da işlenecek taş yok', 'info');
     for (const a of plan) this.act(a);
     this.rack.clearSelection();
-    toast(`${plan.length} taş işlendi`, 'good');
+    const lays = plan.filter((a) => a.type === 'layMeld').length; const ext = plan.length - lays;
+    toast([lays ? `${lays} per indirildi` : '', ext ? `${ext} taş işlendi` : ''].filter(Boolean).join(', '), 'good');
   }
 
   /** One tile selected: the melds it can go to glow. */
@@ -238,6 +251,10 @@ export class Table {
   private openSeries() {
     const c = this.rackCount();
     if (c.total < this.threshold().series) { toast(`Dizdiğin perler ${this.fmt(c.total)}, ${this.threshold().series} lazım. "Seri diz" ile otomatik dizebilirsin.`, 'bad', 3500); return; }
+    const side = this.priv?.sideObligation ? this.priv.sideTakenTileId : null;
+    if (side !== null && !c.series.some((m) => m.tiles.some((t) => t.tileId === side))) {
+      toast('Yandan aldığın taş açtığın perlerin içinde olmalı. "Seri diz"e bas ya da o taşı bir pere koy.', 'bad', 4500); sfx.bad(); return;
+    }
     const go = () => this.act({ type: 'open', kind: 'series', melds: c.series });
     if (c.series.some((m) => m.tiles.some((t) => t.joker))) {
       void ask('Okeyi masaya koyuyorsun. Bir rakip okeyin yerine gerçek taşı koyup okeyi alırsa sen +101 yersin. "Seri diz" okeysiz açılabiliyorsa okeyi dışarıda bırakır. Yine de açılsın mı?', 'Aç').then((ok) => ok && go());
@@ -387,7 +404,7 @@ export class Table {
         this.mySeatView()?.auto ? el('div', { class: 'autobar' }, el('span', {}, 'Bot senin yerine oynuyor'), el('button', { class: 'btn primary', onclick: () => this.d.setAuto(false) }, 'Masaya dön')) : bar,
 ),
       el('div', { class: 'g-rack' },
-        el('div', { class: 'sorts' }, sortBtn('Seri diz', () => this.rack.arrangeSeries(ctx, this.iAmOpened() === 'none' ? this.threshold().series : 0)), sortBtn('Renk', () => this.rack.sortColor())),
+        el('div', { class: 'sorts' }, sortBtn('Seri diz', () => this.rack.arrangeSeries(ctx, this.iAmOpened() === 'none' ? this.threshold().series : 0, this.priv?.sideObligation ? this.priv.sideTakenTileId : null)), sortBtn('Renk', () => this.rack.sortColor())),
         this.rack.root,
         el('div', { class: 'sorts' }, sortBtn('Çift diz', () => this.rack.arrangePairs(ctx)), sortBtn('Sayı', () => this.rack.sortNumber()))),
     );
@@ -418,10 +435,40 @@ export class Table {
     const tileBox = (src.querySelector('.tile') as HTMLElement | null) ?? src;
     this.rack.dragIn(e, tileBox, (slot) => {
       if (slot === undefined) return;
-      if (slot !== null) this.rack.pendingSlot = slot;
-      else this.rack.flyFrom = tileBox.getBoundingClientRect();
-      this.act(action);
+      const go = () => {
+        if (slot !== null) this.rack.pendingSlot = slot;
+        else this.rack.flyFrom = tileBox.getBoundingClientRect();
+        this.act(action);
+      };
+      if (action.type === 'takeSide') {
+        const pile = this.h.discards[this.seatAt(3)];
+        const t = pile[pile.length - 1]?.tile;
+        if (t && !this.sideUsable(t)) {
+          const what = this.iAmOpened() === 'none' ? 'Bu taşla açamıyorsun' : 'Bu taşı işleyemiyor ya da bir perde kullanamıyorsun';
+          void ask(`${what}. Yandan aldığın taşı bu tur kullanmazsan +101 ceza yersin. Yine de alınsın mı?`, 'Al').then((ok) => ok && go());
+          return;
+        }
+      }
+      go();
     });
+  }
+
+  /** Could the side tile be used this turn (needed to open, or laid on the table)? Taking it and not using it costs 101. */
+  private sideUsable(t: Tile): boolean {
+    if (!this.priv) return true;
+    const ctx = this.ctx();
+    const all = [...this.priv.rack, t];
+    const inGroup = (gs: { tiles: { tile: Tile }[] }[]) => gs.some((g) => g.tiles.some((x) => x.tile.id === t.id));
+    const opened = this.iAmOpened();
+    if (opened !== 'none') {
+      return planUses(this.h.melds, all, opened, this.me, ctx, t.id);
+    }
+    const th = this.threshold();
+    const pk = bestPackingWith(all, ctx, t.id);
+    if (pk.points >= th.series && inGroup(pk.groups) && !this.h.players[this.me].declaredPairs) return true;
+    const pi = pairsInfo(all, ctx);
+    const pairs = pi.pairs.length + Math.min(pi.wild.length, pi.singles.length);
+    return pairs >= th.pairs && (inGroup(pi.pairs) || pi.wild.some((w) => w.id === t.id));
   }
 
   private drawDeck() {
@@ -578,18 +625,20 @@ export class Table {
     else if (!mine) status = `${this.name(h.turnSeat)} oynuyor`;
     else if (h.phase === 'draw') status = 'Desteden çek ya da yandan al';
     else status = opened === 'none' ? 'Aç ya da bir taş at' : 'İndir, işle ya da taş at';
+    if (mine && h.phase === 'act' && this.priv?.sideObligation) status = opened === 'none' ? 'Yandan aldığın taşla aç, yoksa +101 (Geri koy)' : 'Yandan aldığın taşı indir ya da işle, yoksa +101';
     let canOpenNow = false;
     if (opened === 'none' && h.phase !== 'finished') {
       const c0 = this.rackCount(); const t0 = this.threshold();
-      canOpenNow = (c0.total >= t0.series && !h.players[this.me].declaredPairs) || c0.pairs.length >= t0.pairs;
+      canOpenNow = (c0.total >= t0.series && c0.sideIn && !h.players[this.me].declaredPairs) || (c0.pairs.length >= t0.pairs && c0.sideInPairs);
       if (canOpenNow && mine) status = h.phase === 'draw' ? 'Açabilirsin! Önce taş çek' : 'AÇABİLİRSİN! Aç düğmesine bas';
+      else if (mine && h.phase === 'act' && this.priv?.sideObligation && c0.total >= t0.series && !c0.sideIn) status = 'Yandan aldığın taş perlerin dışında: "Seri diz"e bas';
       else if (canOpenNow) status = `${status} · elin açmaya hazır`;
     }
 
     if (opened === 'none' && h.phase !== 'finished') {
       const c = this.rackCount();
       const thr = this.threshold();
-      const sOk = c.total >= thr.series, pOk = c.pairs.length >= thr.pairs;
+      const sOk = c.total >= thr.series && c.sideIn, pOk = c.pairs.length >= thr.pairs && c.sideInPairs;
       const sub = (main: string, n: string) => [el('span', {}, main), el('small', {}, n)];
       const declared = h.players[this.me].declaredPairs;
       if (mine && h.phase === 'act') {
@@ -604,7 +653,7 @@ export class Table {
     if (mine && h.phase === 'act') {
       if (opened !== 'none' && sel.length >= 2) main.append(btn('İndir', () => this.laySelected(), 'primary'));
       const plan = opened !== 'none' ? this.islekPlan() : [];
-      if (plan.length) main.append(btn(`İşle ${plan.length}`, () => this.islemeAll(), 'primary pulse'));
+      if (plan.length) { const lays = plan.filter((a) => a.type === 'layMeld').length; main.append(btn(lays ? `İndir ve işle ${plan.length}` : `İşle ${plan.length}`, () => this.islemeAll(), 'primary pulse')); }
       if (sel.length === 1) main.append(btn('At', () => this.discard(sel[0].id), 'warn'));
       if (this.priv?.sideObligation && this.priv.sideTakenTileId !== null) main.append(btn('Geri koy', () => this.act({ type: 'returnSide' }), 'ghost'));
     }

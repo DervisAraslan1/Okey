@@ -83,7 +83,8 @@ function drawTile(hand: HandState, p: PlayerHand) {
 /** 2.2 failure: return side-taken tile, penalty (unless K10), draw from deck. */
 function returnSideTile(match: MatchState, hand: HandState, p: PlayerHand, settings: TableSettings, now: number) {
   const id = p.sideTakenTileId;
-  if (id === null || !inRack(p, id)) return;
+  if (id === null) return;
+  if (!inRack(p, id)) { p.sideObligation = false; return; } // already on the table: nothing to give back
   const [tile] = takeFromRack(p, [id]);
   const left = (p.seat + 3) % 4;
   const pile = hand.discards[left];
@@ -323,6 +324,8 @@ export function applyAction(match: MatchState, action: Action, ctx: ApplyContext
       const taken = new Set<number>();
       const tiles = resolveMeld(p, action.meld, mctx, taken);
       takeFromRack(p, [...taken]);
+      // the side-taken tile laid in a new meld counts as used (like opening or extending with it)
+      if (p.sideTakenTileId !== null && taken.has(p.sideTakenTileId)) p.sideObligation = false;
       hand.melds.push({ id: nextMeldId(hand), kind: action.meld.kind, tiles, ownerSeat: p.seat, areaSeat });
       addTime(hand, CONST.MELD_BONUS_SEC);
       log(match, p.seat, 'action.layMeld', { kind: action.meld.kind }, now);

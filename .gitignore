@@ -6,3 +6,4 @@ data/
 server/test/.data-e2e-*/
 server/data/
 server/data-test/
+server/data-play*/

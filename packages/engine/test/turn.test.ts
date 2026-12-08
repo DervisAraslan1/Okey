@@ -123,6 +123,25 @@ describe('turn flow', () => {
     expect(m.hand!.players[1].inGamePoints).toBe(0);
   });
 
+  it('side take laid in a new meld (after opening) satisfies obligation: no 101 on discard', () => {
+    const racks = baseRacks();
+    racks[0] = [...OPEN103_TILES, T('blue', 11), T('blue', 12), T('red', 1), T('black', 5), T('black', 7)];
+    racks[3] = [T('blue', 13), T('red', 3), T('red', 4)];
+    const m = makeMatch({ gosterge: G, racks });
+    act(m, 0, { type: 'open', kind: 'series', melds: OPEN103 });
+    act(m, 0, { type: 'discard', tileId: T('red', 1).id });
+    act(m, 1, { type: 'draw' }); act(m, 1, { type: 'discard', tileId: T('blue', 1).id });
+    act(m, 2, { type: 'draw' }); act(m, 2, { type: 'discard', tileId: T('black', 1).id });
+    act(m, 3, { type: 'draw' }); act(m, 3, { type: 'discard', tileId: T('blue', 13).id });
+    act(m, 0, { type: 'takeSide' });
+    expect(m.hand!.players[0].sideObligation).toBe(true);
+    act(m, 0, { type: 'layMeld', meld: { kind: 'run', tiles: ids(T('blue', 11), T('blue', 12), T('blue', 13)) } });
+    expect(m.hand!.players[0].sideObligation).toBe(false);
+    act(m, 0, { type: 'discard', tileId: T('black', 5).id });
+    expect(m.hand!.players[0].inGamePoints).toBe(0);
+    expect(m.hand!.turnSeat).toBe(1);
+  });
+
   it('only the immediately previous discard can be taken; penalized tiles cannot', () => {
     const m = makeMatch({ gosterge: G, racks: baseRacks() });
     act(m, 0, { type: 'discard', tileId: T('red', 1).id });

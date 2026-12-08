@@ -1,4 +1,5 @@
 // The player's ıstaka: 2 rows of slots, free arrangement, drag & drop, selection.
+import { bestPackingWith } from './islek';
 import { faceValue, identityOf, isOkeyTile, type MeldContext, type Tile, type TileIdentity } from '@okey/engine';
 import { bestPacking, pairsInfo } from '@okey/bot';
 import { el, tileEl, vibrate } from './util';
@@ -19,6 +20,10 @@ export interface RackHandlers {
   onDouble(id: number): void;
   /** Is this run of rack tiles a valid meld (per/çift)? Used to drag a whole meld by its last tile. */
   isMeld(tiles: Tile[]): boolean;
+  /** Is it the moment to throw a tile (my turn, after drawing)? Then a drop anywhere off the rack and board throws it. */
+  canDiscard(): boolean;
+  /** A whole meld dragged from the rack onto the table. */
+  onLayGroup(ids: number[]): void;
 }
 
 export class Rack {
@@ -162,13 +167,15 @@ export class Rack {
 
   /** Best series arrangement. The okey stays out of the melds whenever the hand reaches `need` without it:
    * an okey on the table can be stolen (+101 to whoever laid it). */
-  arrangeSeries(ctx: MeldContext, need = 101) {
+  arrangeSeries(ctx: MeldContext, need = 101, mustUse: number | null = null) {
     const all = [...this.tiles.values()];
     const okeys = all.filter((t) => isOkeyTile(t, ctx.okey));
-    let pk = bestPacking(all, ctx);
+    // the tile taken from the side must end up in a meld (else +101), so pack around it
+    let pk = bestPackingWith(all, ctx, mustUse);
     if (okeys.length) {
-      const bare = bestPacking(all.filter((t) => !isOkeyTile(t, ctx.okey)), ctx);
-      if (bare.points >= need || bare.points >= pk.points) pk = { ...bare, leftover: [...bare.leftover, ...okeys] };
+      const bare = bestPackingWith(all.filter((t) => !isOkeyTile(t, ctx.okey)), ctx, mustUse);
+      const usesSide = (p: typeof pk) => mustUse === null || p.groups.some((g) => g.tiles.some((x) => x.tile.id === mustUse));
+      if ((bare.points >= need || bare.points >= pk.points) && (usesSide(bare) || !usesSide(pk))) pk = { ...bare, leftover: [...bare.leftover, ...okeys] };
     }
     const groups = pk.groups.map((g) => g.tiles.map((x) => x.tile));
     const rest = pk.leftover.sort((a, b) => this.sortKey(a) - this.sortKey(b));
@@ -271,7 +278,7 @@ export class Rack {
     if (c < COLS - 1 && this.slots[i + 1] !== null) return null; // not the rightmost
     const ids: number[] = [];
     for (let k = i; k >= i - c && this.slots[k] !== null; k--) ids.unshift(this.slots[k]!);
-    if (ids.length < 2) return null;
+    if (ids.length < 3) return null; // pairs and loose neighbours move one by one
     return this.h.isMeld(ids.map((x) => this.tiles.get(x)!)) ? ids : null;
   }
 
@@ -307,7 +314,8 @@ export class Rack {
       if (ghost) {
         // the finger holds the rightmost tile
         ghost.style.transform = `translate(${ev.clientX - gw + rect.width / 2}px, ${ev.clientY - rect.height * 0.75}px)`;
-        const over = this.targetAt(ev.clientX, ev.clientY);
+        let over = this.targetAt(ev.clientX, ev.clientY);
+        if (!over && this.h.canDiscard()) over = document.getElementById('mydiscard'); // loose drop = throw
         if (over !== lastOver) { lastOver?.classList.remove('over'); over?.classList.add('over'); lastOver = over; }
       }
     };
@@ -343,11 +351,17 @@ export class Rack {
     return e.closest('.slot, #mydiscard, .meld, .board');
   }
 
-  /** Move a whole meld: its rightmost tile lands on the slot under the finger. */
+  /** Move a whole meld: its rightmost tile lands on the slot under the finger. Dropped on the table it is
+   * laid down; dropped where tiles are thrown, the tile in hand (the rightmost) is thrown. */
   private dropGroup(ids: number[], x: number, y: number) {
     const e = document.elementFromPoint(x, y);
-    const slot = e?.closest('.slot') as HTMLElement | null;
-    if (!slot || !this.root.contains(slot)) return;
+    if (!e) return;
+    const slot = e.closest('.slot') as HTMLElement | null;
+    if (!slot || !this.root.contains(slot)) {
+      if (e.closest('.board')) { this.h.onLayGroup(ids); return; }
+      if (e.closest('#mydiscard') || (!this.root.contains(e) && this.h.canDiscard())) this.h.onDiscard(ids[ids.length - 1]);
+      return;
+    }
     const to = Number(slot.dataset.i);
     const rowStart = Math.floor(to / COLS) * COLS;
     const start = Math.max(rowStart, to - ids.length + 1);
@@ -382,8 +396,10 @@ export class Rack {
       this.h.onMeld(id, meld.dataset.meld!, side, mt ? Number(mt.dataset.mi) : null);
       return;
     }
-    // anywhere else on the table: the tile finds its meld by itself
-    if (e.closest('.board')) this.h.onBoard(id);
+    // on the table: the tile finds its meld by itself
+    if (e.closest('.board')) { this.h.onBoard(id); return; }
+    // anywhere else (side, corners, empty felt) while it's time to throw: throw it
+    if (!this.root.contains(e) && this.h.canDiscard()) this.h.onDiscard(id);
   }
 
   /** Insert by shifting neighbours toward the nearest gap in the same row. */
